@@ -133,7 +133,9 @@ def test_timeout_marks_larger_sizes_not_run(tmp_path: Path) -> None:
         "        time.sleep(120)\n",
     )  # fmt: skip
     sub = submission(py_side(slow), py_side(LSTSQ), sizes=(1000, 10000))
-    limits = Limits(side_budget_s=10)
+    # B must start and finish within the budget. Where security software checks every new
+    # process, starting Python can take 5-8 s, which a 10 s budget does not leave room for.
+    limits = Limits(side_budget_s=30)
     rec = load_record(run_submission(sub, tmp_path / "out", limits=limits, speed=FAST))
     first, second = rec["sizes"]
     assert first["sides"]["a"]["status"] == "timeout"
