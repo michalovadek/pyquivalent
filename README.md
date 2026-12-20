@@ -87,6 +87,12 @@ size 100000
 Three more comparisons are in [`examples/`](examples/). Another twenty, each with a header
 that states what it is expected to show, are in [`examples/candidates/`](examples/candidates/).
 
+## Documentation
+
+[Writing a comparison](docs/submissions.md) describes the comparison file.
+[Setup](docs/setup.md) covers R, the environments the sides run in and the cache.
+[Reading a record](docs/records.md) explains the summary and the record.
+
 ## Development
 
 ```sh
