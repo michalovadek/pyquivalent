@@ -1,6 +1,6 @@
 [project]
 name = "pyquivalent"
-version = "0.1.0"
+version = "0.1.1"
 description = "Run two implementations of the same computation on identical data and record how closely they agree and how fast each is."
 readme = "README.md"
 authors = [{ name = "Michal Ovadek" }]
