@@ -140,7 +140,8 @@ class _Status(SimpleHTTPRequestHandler):
             time.sleep(1)
         if self.path.startswith("/redirect"):
             self.send_response(302)
-            self.send_header("Location", self.path.split("to=", 1)[1])
+            target = self.path.split("to=", 1)[1].replace("\r", "").replace("\n", "")
+            self.send_header("Location", target)
             self.end_headers()
             return
         code = {"/500": 500, "/503": 503, "/404": 404, "/403": 403}.get(self.path)
