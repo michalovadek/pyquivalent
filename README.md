@@ -75,9 +75,9 @@ pyquivalent run examples/fixest_vs_pyfixest.toml --out pyq-runs/fixest
 ```text
 size 100000
   input check     matched
-  headline        14.2 digits (estimate; at x2)
-  by column       estimate 14.2, std_error 15.3
-  SE-scale z      1.54e-12
+  agreement       min 14.2 digits (estimate, term = x2)
+  min by column   estimate 14.2, std_error 15.3
+  estimates       max |A - B| / max(SE_A, SE_B) = 1.54e-12
   speed           B/A 2.198 [1.872, 2.581] A faster
   extract         A 1.4 ms, 5% of a call; B 3.74 ms, 6% of a call (not part of the speed ratio)
   self-agreement  A no variation (3 processes); B no variation (3 processes)

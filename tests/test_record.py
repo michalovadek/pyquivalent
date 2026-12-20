@@ -478,10 +478,15 @@ def _se_frame(se: list, mask: list[bool] | None = None, est=(1.0, 2.0, 3.0)) -> 
     ))  # fmt: skip
 
 
-def _summary_of(agreement: dict, outcomes: list[str], self_agreement: dict | None = None) -> str:
+def _summary_of(
+    agreement: dict,
+    outcomes: list[str],
+    self_agreement: dict | None = None,
+    alignment: dict | None = None,
+) -> str:
     side = {"status": "ok", "self_agreement": self_agreement}
     size = {"size": 3, "data": {"nrows": 3}, "agreement": agreement, "outcomes": outcomes,
-            "sides": {"a": side, "b": side}}  # fmt: skip
+            "sides": {"a": side, "b": side}, "alignment": alignment}  # fmt: skip
     return format_summary({"run": {}, "submission": {"title": "t"}, "sizes": [size]})
 
 
@@ -505,11 +510,13 @@ def test_summary_shows_cells_without_digits() -> None:
     assert outcomes == ["values_not_comparable"]
     head = ag["headline"]
     assert head["not_comparable"] >= 2 and head["not_comparable_columns"] == ["std_error"]
-    text = _summary_of(ag, outcomes)
+    text = _summary_of(ag, outcomes, alignment=alignment_json(rep))
     n = head["with_digits"]
     nc = head["not_comparable"]
-    want = f"16.0 digits on {n} of 6 cells (estimate; at x1); {nc} not comparable (std_error)"
-    assert _line(text, "headline") == want
+    want = (
+        f"min 16.0 digits on {n} of 6 cells (estimate, term = x1); {nc} not comparable (std_error)"
+    )
+    assert _line(text, "agreement") == want
     assert _line(text, "outcomes") == "values_not_comparable (std_error)"
 
 
@@ -520,7 +527,7 @@ def test_summary_headline_without_comparable_primary_values() -> None:
     ag = compare(rep).to_json()
     assert ag["headline"]["digits"] is None
     text = _summary_of(ag, ["values_not_comparable"])
-    assert _line(text, "headline") == (
+    assert _line(text, "agreement") == (
         "n/a, no comparable primary values; 6 not comparable (estimate, std_error)"
     )
 
@@ -535,13 +542,13 @@ def test_summary_headline_for_values_missing_on_both_sides() -> None:
     both = _se_frame([0.0] * 3, [True] * 3)
     rep = align({"result": both}, {"result": both}, spec=CompareSpec(), data=None)
     ag = compare(rep).to_json()
-    text = _summary_of(ag, [])
-    assert _line(text, "headline") == (
-        "16.0 digits on 3 of 6 cells (estimate; at x1); 3 missing or infinite on both sides"
+    text = _summary_of(ag, [], alignment=alignment_json(rep))
+    assert _line(text, "agreement") == (
+        "min 16.0 digits on 3 of 6 cells (estimate, term = x1); 3 missing or infinite on both sides"
     )
     gone = _se_frame([0.0] * 3, [True] * 3, est=(np.nan,) * 3)
     rep = align({"result": gone}, {"result": gone}, spec=CompareSpec(), data=None)
     text = _summary_of(compare(rep).to_json(), [])
-    assert _line(text, "headline") == (
+    assert _line(text, "agreement") == (
         "n/a, no finite primary values on either side; 6 missing or infinite on both sides"
     )

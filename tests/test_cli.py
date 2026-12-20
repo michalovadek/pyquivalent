@@ -447,20 +447,64 @@ def test_summary_shows_each_headline_column() -> None:
     cols = [_col("term", None, kind="exact"), _col("estimate", 14.6), _col("std_error", 2.3),
             _col("p_value", 3.0, derived=True)]  # fmt: skip
     lines = _summary_lines({"agreement": {"headline": head, "tables": _tables(result=cols)}})
-    assert "  by column       estimate 14.6, std_error 2.3" in lines
+    assert "  min by column   estimate 14.6, std_error 2.3" in lines
     # several tables: each column is named with its table
     two = _tables(coef=[_col("estimate", 14.6)], vcov=[_col("std_error", 2.3)])
     lines = _summary_lines({"agreement": {"headline": head, "tables": two}})
-    assert "  by column       coef.estimate 14.6, vcov.std_error 2.3" in lines
+    assert "  min by column   coef.estimate 14.6, vcov.std_error 2.3" in lines
     # basis "all" (no estimate or std_error): every numeric column, derived ones excepted
     vals = _tables(result=[_col("x", 15.0), _col("y", 3.0), _col("n", None)])
     head_all = {**head, "basis": "all", "column": "y", "digits": 3.0}
     lines = _summary_lines({"agreement": {"headline": head_all, "tables": vals}})
-    assert "  by column       x 15.0, y 3.0, n n/a" in lines
+    assert "  min by column   x 15.0, y 3.0, n n/a" in lines
     # a single column: the headline already says it
     one = _tables(result=[_col("value", 3.0)])
     lines = _summary_lines({"agreement": {"headline": head_all, "tables": one}})
     assert not any("by column" in x for x in lines)
+
+
+def _aligned(name: str, keys: list[str], by_position: bool = False) -> dict:
+    return {"name": name, "keys": keys, "aligned_by_position": by_position}
+
+
+def test_summary_says_where_the_fewest_digits_are() -> None:
+    head = {"digits": 14.2, "column": "estimate", "table": "result", "key": ["x2"],
+            "basis": "primary", "cells": 6, "with_digits": 6}  # fmt: skip
+    agreement = {"headline": head, "tables": _tables(result=[_col("estimate", 14.2)])}
+
+    def line(alignment: dict | None, ag: dict = agreement) -> str:
+        size = {"agreement": ag, "alignment": alignment}
+        return next(x for x in _summary_lines(size) if x.startswith("  agreement "))
+
+    keyed = {"tables": [_aligned("result", ["term"])]}
+    assert line(keyed) == "  agreement       min 14.2 digits (estimate, term = x2)"
+    # two key columns, as for a matrix
+    cell = {**agreement, "headline": {**head, "column": "value", "key": ["x1", "x2"]}}
+    two_keys = {"tables": [_aligned("result", ["row", "col"])]}
+    assert line(two_keys, cell) == "  agreement       min 14.2 digits (value, row = x1, col = x2)"
+    # rows paired by position: the key is the row's position, counted from 0
+    at = {**agreement, "headline": {**head, "key": [0]}}
+    by_position = {"tables": [_aligned("result", [], by_position=True)]}
+    assert line(by_position, at) == "  agreement       min 14.2 digits (estimate, position 0)"
+    # no key names to show (a record without the alignment): the key's values alone
+    assert line(None) == "  agreement       min 14.2 digits (estimate, row x2)"
+    # several tables: the headline's table is named
+    tables = _tables(coef=[_col("estimate", 14.2)], vcov=[_col("value", 15.0)])
+    two = {"headline": {**head, "table": "coef"}, "tables": tables}
+    keyed_two = {"tables": [_aligned("coef", ["term"]), _aligned("vcov", ["row", "col"])]}
+    assert line(keyed_two, two) == (
+        "  agreement       min 14.2 digits (estimate in table coef, term = x2)"
+    )
+
+
+def test_summary_gives_the_largest_estimate_difference_in_standard_errors() -> None:
+    tables = _tables(coef=[_col("estimate", 14.2)], other=[_col("estimate", 15.0)])
+    tables[0]["se_scale_max_z"], tables[1]["se_scale_max_z"] = 3e-13, 1.54e-12
+    lines = _summary_lines({"agreement": {"headline": None, "tables": tables}})
+    assert "  estimates       max |A - B| / max(SE_A, SE_B) = 1.54e-12" in lines
+    # without estimates and standard errors on both sides there is nothing to show
+    lines = _summary_lines({"agreement": {"headline": None, "tables": _tables(result=[])}})
+    assert not any(x.startswith("  estimates ") for x in lines)
 
 
 def test_summary_shows_the_sides_warnings() -> None:

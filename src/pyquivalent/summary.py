@@ -53,10 +53,32 @@ def _digits(d: Any) -> str:
     return "n/a" if d is None else f"{round(d, 1) + 0.0:.1f}"
 
 
-def _headline(agreement: dict | None, *, with_table: bool) -> str:
-    """The headline digits and where, with the cells that had no digits: "16.0 digits on
-    2 of 4 cells (estimate; at x1); 1 not comparable (std_error); 1 missing or infinite
-    on both sides"."""
+def _where(head: dict, *, with_table: bool, alignment: Any) -> str:
+    """Where the headline's digits were found: the column, its table when there are
+    several, and the row, by its key columns ("estimate, term = x2"), by its position for
+    rows paired by position ("position 0", counted from 0), or by the key's values alone
+    when the alignment does not name the key columns ("estimate, row x2")."""
+    text = str(head.get("column"))
+    if with_table:
+        text += f" in table {head.get('table')}"
+    key = head.get("key")
+    if not key:
+        return text
+    values = [str(v) for v in key]
+    tables = _mapping(alignment).get("tables") or []
+    table = next((_mapping(t) for t in tables if _mapping(t).get("name") == head.get("table")), {})
+    names = [str(n) for n in table.get("keys") or []]
+    if table.get("aligned_by_position") is True and len(values) == 1:
+        return f"{text}, position {values[0]}"
+    if names and len(names) == len(values):
+        return text + ", " + ", ".join(f"{n} = {v}" for n, v in zip(names, values, strict=True))
+    return text + ", row " + ", ".join(values)
+
+
+def _headline(agreement: dict | None, *, with_table: bool, alignment: Any = None) -> str:
+    """The headline, the fewest digits over the cells it is taken over, and where, with the
+    cells that had no digits: "min 16.0 digits on 2 of 4 cells (estimate, term = x1);
+    1 not comparable (std_error); 1 missing or infinite on both sides"."""
     head = (agreement or {}).get("headline")
     if not head:
         return "not compared"
@@ -66,15 +88,10 @@ def _headline(agreement: dict | None, *, with_table: bool) -> str:
     if head.get("digits") is None:
         text = f"n/a, {head.get('reason') or 'no digits'}"
     else:
-        where = [str(head.get("column"))]
-        if with_table:
-            where.append(f"table {head.get('table')}")
-        if head.get("key"):
-            where.append("at " + ", ".join(str(k) for k in head["key"]))
-        text = f"{_digits(head.get('digits'))} digits"
+        text = f"min {_digits(head.get('digits'))} digits"
         if cells is not None and with_digits is not None and with_digits < cells:
             text += f" on {with_digits} of {cells} cells"
-        text += f" ({'; '.join(where)})"
+        text += f" ({_where(head, with_table=with_table, alignment=alignment)})"
     if missing:
         text += f"; {missing} not comparable ({cols})"
     agreeing = head.get("agreeing_without_digits") or 0
@@ -150,10 +167,12 @@ def _input_check(check: dict | None) -> str:
     return f"differed ({shown}{more})" if shown else "differed"
 
 
-def _se_scale(agreement: dict | None) -> str:
+def _se_scale(agreement: dict | None) -> str | None:
+    """The largest difference between the two sides' estimates in standard errors, over the
+    rows of every table with both columns; None when no table has them."""
     zs = [t["se_scale_max_z"] for t in (agreement or {}).get("tables", [])]
     zs = [z for z in zs if z is not None]
-    return f"{max(zs):.3g}" if zs else "n/a"
+    return f"max |A - B| / max(SE_A, SE_B) = {max(zs):.3g}" if zs else None
 
 
 def _speed(speed: dict | None) -> str:
@@ -263,11 +282,14 @@ def _size_block(size: dict) -> list[str]:
     agreement = size.get("agreement")
     many = len((agreement or {}).get("tables", [])) > 1
     lines.append(_line("input check", _input_check(size.get("input_check"))))
-    lines.append(_line("headline", _headline(agreement, with_table=many)))
+    alignment = size.get("alignment")
+    lines.append(_line("agreement", _headline(agreement, with_table=many, alignment=alignment)))
     by_column = _by_column(agreement)
     if by_column:
-        lines.append(_line("by column", by_column))
-    lines.append(_line("SE-scale z", _se_scale(agreement)))
+        lines.append(_line("min by column", by_column))
+    se_scale = _se_scale(agreement)
+    if se_scale:
+        lines.append(_line("estimates", se_scale))
     cert = size.get("certified")
     if cert:
         parts = [f"{s.upper()} {_headline(cert.get(s), with_table=False)}" for s in ("a", "b")]
@@ -328,10 +350,11 @@ def _footer(name: str, side: dict) -> str:
 
 
 def format_summary(record: dict) -> str:
-    """The record as plain text: per size the input check, headline digits (column) and
-    the worst digits of each column it was taken over, SE-scale z, certified digits, speed
-    ratio [CI] and reading, self-agreement, the sides' warnings and outcomes; then both
-    sides' language, thread count and requested package versions."""
+    """The record as plain text: per size the input check, the headline (the fewest digits,
+    and where) and the fewest digits of each column it was taken over, the largest estimate
+    difference in standard errors, certified digits, speed ratio [CI] and reading,
+    self-agreement, the sides' warnings and outcomes; then both sides' language, thread
+    count and requested package versions."""
     run = record.get("run") or {}
     sub = record.get("submission") or {}
     lines = [f"pyquivalent: {sub.get('title', '')}", f"run {run.get('id')} ({run.get('trigger')})"]
