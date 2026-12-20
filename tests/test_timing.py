@@ -701,10 +701,14 @@ def test_measure_keeps_result_when_stop_fails(tmp_path: Path) -> None:
 
 # -- measure() with real Python workers ---------------------------------------------
 
-SLEEP = """
+# Waits by spinning: sleep overshoots by a few ms on some systems (macOS runners), which
+# pulls a 2x ratio towards 1.
+WAIT = """
 import time
 def run(data):
-    time.sleep({s})
+    end = time.perf_counter() + {s}
+    while time.perf_counter() < end:
+        pass
     return {{"v": 1.0}}
 """
 
@@ -732,7 +736,7 @@ def _python_sides(tmp_path: Path, codes: dict[str, str]):
 
 @pytest.mark.slow
 def test_measure_detects_2x(tmp_path: Path) -> None:
-    make = _python_sides(tmp_path, {"a": SLEEP.format(s=0.02), "b": SLEEP.format(s=0.04)})
+    make = _python_sides(tmp_path, {"a": WAIT.format(s=0.02), "b": WAIT.format(s=0.04)})
     # one pair: its interval adds the between-process allowance and still excludes 1 at 2x
     settings = SpeedSettings(pairs=1, warmups=1, min_rounds=5, pause_s=0.0)
     t0 = time.monotonic()

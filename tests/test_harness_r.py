@@ -897,8 +897,9 @@ def test_r_describe(rscript, work) -> None:
         }  # fmt: skip
         libraries.add(pkg["library"])
         assert isinstance(pkg["name"], str) and isinstance(pkg["version"], str)
-    # every library on .libPaths() is listed, by its 1-based index; R's own comes last
-    assert libraries and min(libraries) == 1
+    # packages name their library on .libPaths() by its 1-based index; R's own comes last
+    # and always holds packages, while a user library may be empty
+    assert libraries <= set(range(1, len(lib_paths) + 1))
     assert max(libraries) == len(lib_paths)
 
 

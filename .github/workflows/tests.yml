@@ -62,10 +62,11 @@ jobs:
       # The R tests skip when Rscript is missing; here a missing R is an error.
       - run: Rscript --version
       - run: uv sync --locked
-      - run: uv run --locked pytest -q -rs 2>&1 | tee pytest.log
-      # The end of pytest's output as one annotation, which shows on the run's page and
-      # through the API without opening the log.
+      - run: uv run --locked pytest -q -rfEs 2>&1 | tee pytest.log
+      # pytest's summary of failures, then the end of its output, as annotations: they show
+      # on the run's page and through the API without opening the log.
       - if: failure()
         run: |
-          tail -n 80 pytest.log | perl -pe 's/\e\[[0-9;]*[A-Za-z]//g; s/\r$//; s/%/%25/g' > tail.txt
-          echo "::error title=pytest output, last 80 lines::$(awk 'BEGIN { ORS = "%0A" } { print }' tail.txt)"
+          clean() { perl -pe 's/\e\[[0-9;]*[A-Za-z]//g; s/\r$//; s/%/%25/g' | awk 'BEGIN { ORS = "%0A" } { print }'; }
+          echo "::error title=pytest summary::$(sed -n '/short test summary info/,$p' pytest.log | clean)"
+          echo "::error title=pytest output, last 60 lines::$(tail -n 60 pytest.log | clean)"

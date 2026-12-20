@@ -76,6 +76,8 @@ def test_find_rscript_windows_glob(monkeypatch, tmp_path):
         _fake_rscript(root / v / "bin" / "Rscript.exe")
     monkeypatch.delenv("PYQ_RSCRIPT", raising=False)
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    # Off Windows, shutil.which would take its Windows branch too and fail.
+    monkeypatch.setattr(r_env.shutil, "which", lambda name: None)
     monkeypatch.setattr(r_env.sys, "platform", "win32")
     monkeypatch.setattr(r_env, "_WINDOWS_R_ROOT", root)
     assert r_env.find_rscript() == root / "R-4.10.0" / "bin" / "Rscript.exe"
@@ -676,17 +678,18 @@ def test_managed_r_env(rscript, r_cache, tmp_path):
 @pytest.mark.r
 @pytest.mark.network
 def test_managed_r_env_as_of(rscript, r_cache, tmp_path):
-    # jsonlite 1.8.8 reached CRAN on 2023-12-04 but PPM's snapshot of that day lacks it.
-    side = _r_side(packages=("jsonlite@1.8.8",))
+    # R6 has no compiled code, so an old version installs on any R even without a binary.
+    # It reached CRAN on 2021-08-19; the snapshot trails by PPM_LAG.
+    side = _r_side(packages=("R6@2.5.1",))
     env = build_environment(
-        side, cache=r_cache, as_of=date(2023, 12, 4), threads=1, log=tmp_path / "build.log"
+        side, cache=r_cache, as_of=date(2021, 8, 19), threads=1, log=tmp_path / "build.log"
     )
-    assert env.as_of == "2023-12-04" == env.manifest["as_of"]
-    assert env.manifest["repos"].endswith("/2023-12-07")
+    assert env.as_of == "2021-08-19" == env.manifest["as_of"]
+    assert env.manifest["repos"].endswith("/2021-08-22")
     # The side's own library (library 1, which R searches first): R's system library may
-    # hold another jsonlite (a newer one, say), listed after it as library 2.
+    # hold another R6 (a newer one, say), listed after it as library 2.
     pk = {p["name"]: p for p in env.manifest["packages"] if p["library"] == 1}
-    assert pk["jsonlite"]["version"] == "1.8.8"
+    assert pk["R6"]["version"] == "2.5.1"
 
 
 # ---------------------------------------------------------------- package sources

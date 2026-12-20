@@ -231,6 +231,8 @@ def fake_rig(monkeypatch, tmp_path):
     monkeypatch.setattr(rig, "installed", lambda exe: list(have))
     monkeypatch.setattr(rig, "add", add)
     monkeypatch.delenv("PYQ_RIG_ADD", raising=False)
+    # Linux unless a test says otherwise: on macOS rig never adds a version.
+    monkeypatch.setattr(rig.sys, "platform", "linux")
     return added
 
 
