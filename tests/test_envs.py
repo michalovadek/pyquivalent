@@ -345,13 +345,19 @@ def test_build_dir_allows_execution(tmp_path):
     assert build_dir.is_dir() and not any(build_dir.iterdir())
     assert common.make_build_dir(target) != build_dir  # unique per build
     if sys.platform == "win32":
+
+        def aces(path: Path) -> list[str]:
+            out = subprocess.run(["icacls", str(path)], capture_output=True, text=True).stdout
+            return sorted(x.replace(str(path), "").strip() for x in out.splitlines() if ":(" in x)
+
+        # The same ACL as a directory made the ordinary way beside it. Not simply "all
+        # inherited": under a parent that is itself owner-only (pytest's tmp_path on some
+        # machines), both carry that parent's explicit entries.
+        plain = target.parent / "plain"
+        plain.mkdir()
+        assert aces(build_dir) and aces(build_dir) == aces(plain)
         exe = build_dir / Path(sys.executable).name
         shutil.copy2(sys.executable, exe)
-        acl = subprocess.run(
-            ["icacls", str(build_dir)], capture_output=True, text=True, check=True
-        ).stdout
-        aces = [line for line in acl.splitlines() if ":(" in line]
-        assert aces and all("(I)" in ace for ace in aces), acl  # all inherited
     else:
         exe = build_dir / "hello.sh"
         exe.write_text("#!/bin/sh\necho 1\n")
