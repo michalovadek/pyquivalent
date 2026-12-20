@@ -1,0 +1,28 @@
+# Expected: group means differ only by summation order (R's mean also takes a second,
+# correcting pass), so they agree to 14+ digits. Rows are matched on the cluster key.
+title = "Group means: R aggregate vs pandas groupby"
+description = "Mean of y within each of 50 clusters."
+
+[a]
+language = "r"
+code = '''
+function(data) aggregate(y ~ cluster, data = data, FUN = mean)
+'''
+
+[b]
+language = "python"
+code = '''
+def run(data):
+    return data.groupby("cluster", observed=True)["y"].mean().reset_index()
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [1000, 10000]
+seed = 1
+
+[data.params.clusters]
+n = 50
+
+[compare]
+keys = ["cluster"]

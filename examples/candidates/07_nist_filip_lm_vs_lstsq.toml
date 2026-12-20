@@ -1,0 +1,31 @@
+# NIST Filip: a degree-10 polynomial, the hardest NIST linear regression. Expected: R's
+# lm, at its default tolerance, finds the design rank-deficient and returns NA for at
+# least one term, so the record shows values that could not be compared; numpy's lstsq
+# returns all 11 coefficients but agrees with the certified values to only a few digits.
+title = "NIST Filip: R lm vs numpy lstsq"
+description = "A degree-10 polynomial fit on the NIST Filip data."
+
+[a]
+language = "r"
+code = '''
+function(data) {
+  co <- coef(lm(y ~ poly(x, 10, raw = TRUE), data))
+  names(co) <- c("(Intercept)", paste0("x", 1:10))
+  co
+}
+'''
+
+[b]
+language = "python"
+code = '''
+import numpy as np
+import pandas as pd
+
+def run(data):
+    X = np.vander(np.asarray(data["x"], dtype=float), 11, increasing=True)
+    beta = np.linalg.lstsq(X, np.asarray(data["y"], dtype=float), rcond=None)[0]
+    return pd.Series(beta, index=["(Intercept)"] + [f"x{k}" for k in range(1, 11)])
+'''
+
+[data]
+dataset = "nist/filip"

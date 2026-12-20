@@ -1,0 +1,36 @@
+# Expected: plain OLS on well-conditioned data, so estimates and standard errors agree to
+# 13+ digits. R's "(Intercept)" and statsmodels' "Intercept" are the same term.
+title = "OLS: R lm vs statsmodels"
+description = "Coefficients and classical standard errors of y on x1 and x2."
+
+[a]
+language = "r"
+code = '''
+extract <- function(fit) {
+  ct <- summary(fit)$coefficients
+  data.frame(term = rownames(ct), estimate = ct[, 1], std_error = ct[, 2], row.names = NULL)
+}
+function(data) lm(y ~ x1 + x2, data)
+'''
+
+[b]
+language = "python"
+code = '''
+import pandas as pd
+import statsmodels.formula.api as smf
+
+def run(data):
+    return smf.ols("y ~ x1 + x2", data=data).fit()
+
+def extract(fit):
+    return pd.DataFrame({"term": fit.params.index, "estimate": fit.params.values,
+                         "std_error": fit.bse.values})
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [1000, 10000]
+seed = 1
+
+[compare]
+keys = ["term"]

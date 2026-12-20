@@ -1,0 +1,45 @@
+# Different on purpose: HC1 on side A, HC3 on side B. Expected: estimates agree to 13+
+# digits, standard errors to only about 2.5 to 4.5 digits (HC3's leverage correction is of
+# order k/n), more digits at the larger size. The headline is the standard errors'.
+title = "HC1 vs HC3: a known difference"
+description = "The same OLS fit with two different robust standard errors."
+
+[a]
+language = "r"
+code = '''
+library(sandwich)
+extract <- function(res) {
+  data.frame(term = names(coef(res$fit)), estimate = unname(coef(res$fit)),
+             std_error = unname(sqrt(diag(res$vcov))))
+}
+function(data) {
+  fit <- lm(y ~ x1 + x2, data)
+  list(fit = fit, vcov = vcovHC(fit, type = "HC1"))
+}
+'''
+
+[b]
+language = "python"
+code = '''
+import pandas as pd
+import statsmodels.formula.api as smf
+
+def run(data):
+    return smf.ols("y ~ x1 + x2", data=data).fit(cov_type="HC3")
+
+def extract(fit):
+    return pd.DataFrame({"term": fit.params.index, "estimate": fit.params.values,
+                         "std_error": fit.bse.values})
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [1000, 10000]
+seed = 1
+
+[data.params.errors.heteroskedastic]
+by = "x1"
+strength = 1.0
+
+[compare]
+keys = ["term"]

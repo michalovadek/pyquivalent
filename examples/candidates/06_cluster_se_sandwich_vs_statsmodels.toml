@@ -1,0 +1,49 @@
+# Expected: sandwich's vcovCL(type = "HC1") and statsmodels' cluster covariance apply the
+# same small-sample factor, G / (G - 1) * (n - 1) / (n - k), so clustered standard errors
+# agree to 12+ digits.
+title = "Clustered SEs: R sandwich vs statsmodels"
+description = "OLS with standard errors clustered on 50 clusters."
+
+[a]
+language = "r"
+code = '''
+library(sandwich)
+extract <- function(res) {
+  data.frame(term = names(coef(res$fit)), estimate = unname(coef(res$fit)),
+             std_error = unname(sqrt(diag(res$vcov))))
+}
+function(data) {
+  fit <- lm(y ~ x1 + x2, data)
+  list(fit = fit, vcov = vcovCL(fit, cluster = ~cluster, type = "HC1"))
+}
+'''
+
+[b]
+language = "python"
+code = '''
+import pandas as pd
+import statsmodels.formula.api as smf
+
+def run(data):
+    groups = pd.factorize(data["cluster"])[0]
+    return smf.ols("y ~ x1 + x2", data=data).fit(cov_type="cluster", cov_kwds={"groups": groups})
+
+def extract(fit):
+    return pd.DataFrame({"term": fit.params.index, "estimate": fit.params.values,
+                         "std_error": fit.bse.values})
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [1000, 10000]
+seed = 1
+
+[data.params.clusters]
+n = 50
+
+[data.params.errors.cluster_corr]
+by = "cluster"
+rho = 0.3
+
+[compare]
+keys = ["term"]

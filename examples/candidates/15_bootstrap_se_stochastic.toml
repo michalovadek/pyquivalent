@@ -1,0 +1,34 @@
+# Stochastic: a bootstrap standard error of the mean with 200 resamples. The two
+# languages draw different random numbers, so expected: about 1 to 2 digits (Monte Carlo
+# error near 5%), the outcome stochastic_monte_carlo, and each side bit-identical across
+# its own repeated calls (both are seeded before every call).
+title = "Bootstrap SE of the mean: R vs numpy (stochastic)"
+description = "200 bootstrap resamples of the mean of y."
+
+[a]
+language = "r"
+stochastic = true
+code = '''
+function(data) {
+  b <- replicate(200, mean(sample(data$y, replace = TRUE)))
+  c(boot_se = sd(b))
+}
+'''
+
+[b]
+language = "python"
+stochastic = true
+code = '''
+import numpy as np
+import pandas as pd
+
+def run(data):
+    y = data["y"].to_numpy()
+    b = [np.random.choice(y, len(y)).mean() for _ in range(200)]
+    return pd.Series({"boot_se": np.std(b, ddof=1)})
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [1000, 10000]
+seed = 1

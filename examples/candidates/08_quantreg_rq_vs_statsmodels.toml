@@ -1,0 +1,26 @@
+# Expected: quantreg's rq solves the median regression exactly (a linear programme), while
+# statsmodels' QuantReg iterates (IRLS, stopping at a 1e-6 change), so the coefficients
+# agree to only about 3 to 7 digits.
+title = "Median regression: R quantreg vs statsmodels"
+description = "Coefficients of a median (tau = 0.5) regression."
+
+[a]
+language = "r"
+code = '''
+library(quantreg)
+function(data) coef(rq(y ~ x1 + x2, tau = 0.5, data = data))
+'''
+
+[b]
+language = "python"
+code = '''
+import statsmodels.formula.api as smf
+
+def run(data):
+    return smf.quantreg("y ~ x1 + x2", data).fit(q=0.5).params
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [1000, 10000]
+seed = 1

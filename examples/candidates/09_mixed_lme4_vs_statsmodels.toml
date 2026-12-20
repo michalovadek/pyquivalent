@@ -1,0 +1,38 @@
+# Expected: both fit the same REML random-intercept model, but with different optimisers
+# and stopping rules, so fixed effects agree to about 5 to 8 digits and their standard
+# errors to about 4 to 7.
+title = "Random intercepts: R lme4 vs statsmodels MixedLM"
+description = "Fixed effects of a REML random-intercept model on panel data."
+
+[a]
+language = "r"
+code = '''
+library(lme4)
+extract <- function(fit) {
+  data.frame(term = names(fixef(fit)), estimate = unname(fixef(fit)),
+             std_error = unname(sqrt(diag(as.matrix(vcov(fit))))))
+}
+function(data) lmer(y ~ x1 + x2 + (1 | unit), data = data, REML = TRUE)
+'''
+
+[b]
+language = "python"
+code = '''
+import pandas as pd
+import statsmodels.formula.api as smf
+
+def run(data):
+    return smf.mixedlm("y ~ x1 + x2", data, groups=data["unit"]).fit(reml=True)
+
+def extract(fit):
+    return pd.DataFrame({"term": fit.fe_params.index, "estimate": fit.fe_params.values,
+                         "std_error": fit.bse_fe.values})
+'''
+
+[data]
+generator = "panel/v1"
+sizes = [1000, 10000]
+seed = 1
+
+[compare]
+keys = ["term"]

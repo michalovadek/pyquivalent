@@ -1,0 +1,32 @@
+# The polars path: side B receives a polars DataFrame. polars' group_by returns groups in
+# no particular order, so rows are matched on the key. Expected: 14+ digits, with at most
+# the benign outcome order_differs.
+title = "Group means: R aggregate vs polars group_by"
+description = "Mean of y within each of 50 clusters, with a polars side."
+
+[a]
+language = "r"
+code = '''
+function(data) aggregate(y ~ cluster, data = data, FUN = mean)
+'''
+
+[b]
+language = "python"
+frame = "polars"
+code = '''
+import polars as pl
+
+def run(data):
+    return data.group_by("cluster").agg(pl.col("y").mean())
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [1000, 10000]
+seed = 1
+
+[data.params.clusters]
+n = 50
+
+[compare]
+keys = ["cluster"]

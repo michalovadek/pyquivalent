@@ -1,0 +1,45 @@
+# Instrumental variables: x1 is endogenous, z1 its instrument. With debiased = True,
+# linearmodels' unadjusted covariance divides by n - k like fixest's iid one, so expected:
+# 13+ digits on estimates, 12+ on standard errors. fixest names the instrumented term
+# "fit_x1"; the glue renames it to "x1".
+title = "IV 2SLS: R fixest vs linearmodels"
+description = "Two-stage least squares with one endogenous regressor."
+
+[a]
+language = "r"
+code = '''
+library(fixest)
+extract <- function(fit) {
+  co <- coef(fit)
+  data.frame(term = sub("^fit_", "", names(co)), estimate = unname(co),
+             std_error = unname(se(fit)))
+}
+function(data) feols(y ~ x2 | x1 ~ z1, data, vcov = "iid")
+'''
+
+[b]
+language = "python"
+code = '''
+import pandas as pd
+from linearmodels.iv import IV2SLS
+
+def run(data):
+    return IV2SLS.from_formula("y ~ 1 + x2 + [x1 ~ z1]", data).fit(
+        cov_type="unadjusted", debiased=True)
+
+def extract(fit):
+    return pd.DataFrame({"term": fit.params.index, "estimate": fit.params.values,
+                         "std_error": fit.std_errors.values})
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [1000, 10000]
+seed = 1
+
+[data.params.iv]
+endog = "x1"
+instruments = 1
+
+[compare]
+keys = ["term"]

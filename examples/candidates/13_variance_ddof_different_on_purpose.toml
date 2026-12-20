@@ -1,0 +1,26 @@
+# Different on purpose: R's var divides by n - 1, numpy's var by n. The relative
+# difference is exactly 1/n, so the digits should be log10(n): 3.0 at 1,000 rows and 4.0
+# at 10,000, for every column.
+title = "Variance: R var (n - 1) vs numpy var (n)"
+description = "Sample variance against population variance of y, x1 and x2."
+
+[a]
+language = "r"
+code = '''
+function(data) c(y = var(data$y), x1 = var(data$x1), x2 = var(data$x2))
+'''
+
+[b]
+language = "python"
+code = '''
+import numpy as np
+import pandas as pd
+
+def run(data):
+    return pd.Series({c: np.var(data[c].to_numpy()) for c in ["y", "x1", "x2"]})
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [1000, 10000]
+seed = 1

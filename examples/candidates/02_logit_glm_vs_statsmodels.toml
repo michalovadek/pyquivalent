@@ -1,0 +1,40 @@
+# Expected: both converge quadratically, but R's glm stops on a relative deviance change
+# below 1e-8, so its estimates carry an error of about 1e-8 to 1e-10: 8 to 12 digits on
+# estimates and standard errors.
+title = "Logit: R glm vs statsmodels"
+description = "Logistic regression coefficients and standard errors."
+
+[a]
+language = "r"
+code = '''
+extract <- function(fit) {
+  ct <- summary(fit)$coefficients
+  data.frame(term = rownames(ct), estimate = ct[, 1], std_error = ct[, 2], row.names = NULL)
+}
+function(data) glm(y ~ x1 + x2, family = binomial, data = data)
+'''
+
+[b]
+language = "python"
+code = '''
+import pandas as pd
+import statsmodels.formula.api as smf
+
+def run(data):
+    return smf.logit("y ~ x1 + x2", data=data).fit(disp=0)
+
+def extract(fit):
+    return pd.DataFrame({"term": fit.params.index, "estimate": fit.params.values,
+                         "std_error": fit.bse.values})
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [1000, 10000]
+seed = 1
+
+[data.params.outcome]
+model = "logit"
+
+[compare]
+keys = ["term"]

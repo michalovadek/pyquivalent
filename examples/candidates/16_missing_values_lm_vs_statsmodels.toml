@@ -1,0 +1,49 @@
+# Missing values: 10% of x1 and 5% of the binary d are missing. Both sides drop incomplete
+# rows by default, so expected: 13+ digits. The pandas side should note that d, an integer
+# column with missing values, was widened to float64.
+title = "OLS with missing values: R lm vs statsmodels"
+description = "Listwise deletion of incomplete rows on both sides."
+
+[a]
+language = "r"
+code = '''
+extract <- function(fit) {
+  ct <- summary(fit)$coefficients
+  data.frame(term = rownames(ct), estimate = ct[, 1], std_error = ct[, 2], row.names = NULL)
+}
+function(data) lm(y ~ x1 + x2 + d, data)
+'''
+
+[b]
+language = "python"
+code = '''
+import pandas as pd
+import statsmodels.formula.api as smf
+
+def run(data):
+    return smf.ols("y ~ x1 + x2 + d", data=data).fit()
+
+def extract(fit):
+    return pd.DataFrame({"term": fit.params.index, "estimate": fit.params.values,
+                         "std_error": fit.bse.values})
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [1000, 10000]
+seed = 1
+
+[data.params.covariates]
+x1 = { dist = "normal" }
+x2 = { dist = "normal" }
+d = { dist = "binary", p = 0.4 }
+
+[data.params.outcome]
+coef = { x1 = 1.0, x2 = -0.5, d = 0.3 }
+
+[data.params.missing]
+x1 = 0.1
+d = 0.05
+
+[compare]
+keys = ["term"]

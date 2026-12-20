@@ -1,0 +1,32 @@
+# Perfect separation on x1: the maximum-likelihood estimate does not exist. Expected: R's
+# glm warns and stops at a huge x1 coefficient; statsmodels either raises or warns and
+# stops elsewhere. Either way the x1 estimate should agree to about 0 to 2 digits, or side
+# B should end in a call error. Exploratory: the point is that nothing breaks.
+title = "Logit with perfect separation: R glm vs statsmodels"
+description = "A logistic regression whose estimate does not exist."
+
+[a]
+language = "r"
+code = '''
+function(data) coef(glm(y ~ x1 + x2, family = binomial, data = data))
+'''
+
+[b]
+language = "python"
+code = '''
+import statsmodels.formula.api as smf
+
+def run(data):
+    return smf.logit("y ~ x1 + x2", data=data).fit(disp=0).params
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [1000]
+seed = 1
+
+[data.params]
+separation = true
+
+[data.params.outcome]
+model = "logit"

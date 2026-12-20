@@ -1,0 +1,32 @@
+# R against R. Expected: feols with iid standard errors and no fixed effects computes the
+# same estimator as lm, so estimates and standard errors agree to 13+ digits.
+title = "R vs R: lm vs fixest feols"
+description = "OLS without fixed effects in base R and in fixest."
+
+[a]
+language = "r"
+code = '''
+extract <- function(fit) {
+  ct <- summary(fit)$coefficients
+  data.frame(term = rownames(ct), estimate = ct[, 1], std_error = ct[, 2], row.names = NULL)
+}
+function(data) lm(y ~ x1 + x2, data)
+'''
+
+[b]
+language = "r"
+code = '''
+library(fixest)
+extract <- function(fit) {
+  data.frame(term = names(coef(fit)), estimate = unname(coef(fit)), std_error = unname(se(fit)))
+}
+function(data) feols(y ~ x1 + x2, data, vcov = "iid")
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [1000, 10000]
+seed = 1
+
+[compare]
+keys = ["term"]

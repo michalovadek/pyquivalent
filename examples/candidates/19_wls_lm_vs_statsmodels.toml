@@ -1,0 +1,40 @@
+# Expected: weighted least squares is the same closed form on both sides, so estimates and
+# standard errors agree to 13+ digits.
+title = "WLS: R lm(weights) vs statsmodels WLS"
+description = "Weighted least squares with weights between 0.5 and 2."
+
+[a]
+language = "r"
+code = '''
+extract <- function(fit) {
+  ct <- summary(fit)$coefficients
+  data.frame(term = rownames(ct), estimate = ct[, 1], std_error = ct[, 2], row.names = NULL)
+}
+function(data) lm(y ~ x1 + x2, data, weights = w)
+'''
+
+[b]
+language = "python"
+code = '''
+import pandas as pd
+import statsmodels.formula.api as smf
+
+def run(data):
+    return smf.wls("y ~ x1 + x2", data=data, weights=data["w"]).fit()
+
+def extract(fit):
+    return pd.DataFrame({"term": fit.params.index, "estimate": fit.params.values,
+                         "std_error": fit.bse.values})
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [1000, 10000]
+seed = 1
+
+[data.params.weights]
+low = 0.5
+high = 2.0
+
+[compare]
+keys = ["term"]

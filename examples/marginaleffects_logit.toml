@@ -1,0 +1,36 @@
+# Compares average marginal effects of a logit model: R marginaleffects
+# against Python marginaleffects with statsmodels, matched on term.
+#
+# Python marginaleffects (0.6.2 when this was written) returns a MarginaleffectsResult, a
+# wrapper around a polars DataFrame; to_polars() returns the table itself.
+title = "marginaleffects logit: R vs Python"
+description = "Average slopes from a logistic regression on cross-section data."
+
+[a]
+language = "r"
+packages = ["marginaleffects"]
+code = '''
+library(marginaleffects)
+function(data) as.data.frame(avg_slopes(glm(y ~ x1 + x2, data = data, family = binomial)))
+'''
+
+[b]
+language = "python"
+packages = ["marginaleffects", "statsmodels"]
+code = '''
+import statsmodels.formula.api as smf
+from marginaleffects import avg_slopes
+def run(data):
+    return avg_slopes(smf.logit("y ~ x1 + x2", data=data).fit(disp=0)).to_polars()
+'''
+
+[data]
+generator = "cross_section/v1"
+sizes = [10000]
+seed = 1
+
+[data.params.outcome]
+model = "logit"
+
+[compare]
+keys = ["term"]

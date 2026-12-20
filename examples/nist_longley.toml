@@ -1,0 +1,28 @@
+# Compares R lm with a plain numpy least-squares fit on the certified NIST
+# Longley dataset (a classic ill-conditioned regression).
+title = "NIST Longley: R lm vs numpy lstsq"
+description = "Coefficients of y on x1..x6 for the NIST Longley data."
+
+[a]
+language = "r"
+code = '''
+function(data) coef(lm(y ~ x1 + x2 + x3 + x4 + x5 + x6, data))
+'''
+
+[b]
+language = "python"
+packages = ["numpy", "pandas"]
+code = '''
+import numpy as np
+import pandas as pd
+def run(data):
+    names = ["x1", "x2", "x3", "x4", "x5", "x6"]
+    X = np.column_stack([np.ones(len(data))] + [np.asarray(data[n], dtype=float) for n in names])
+    beta = np.linalg.lstsq(X, np.asarray(data["y"], dtype=float), rcond=None)[0]
+    return pd.Series(beta, index=["(Intercept)"] + names)
+'''
+
+[data]
+dataset = "nist/longley"
+
+[data.params]

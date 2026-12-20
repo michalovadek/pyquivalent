@@ -1,0 +1,2 @@
+# Store text with LF endings, whatever the committer's line-ending settings.
+* text=auto

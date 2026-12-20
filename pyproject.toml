@@ -1,0 +1,49 @@
+[project]
+name = "pyquivalent"
+version = "0.1.0"
+description = "Run two implementations of the same computation on identical data and record how closely they agree and how fast each is."
+readme = "README.md"
+authors = [{ name = "Michal Ovadek" }]
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = ["numpy>=1.26"]
+
+[project.urls]
+Repository = "https://github.com/michalovadek/pyquivalent"
+Issues = "https://github.com/michalovadek/pyquivalent/issues"
+
+[project.scripts]
+pyquivalent = "pyquivalent.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pandas",
+    "polars",
+    "pytest",
+    "ruff",
+    "ty",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# The harness runs on the user's interpreter and must stay Python 3.9 compatible.
+"src/pyquivalent/harness/harness.py" = ["UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "r: needs Rscript",
+    "network: needs internet access",
+    "slow: long-running (tens of seconds), e.g. real speed measurements",
+]

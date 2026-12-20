@@ -1,0 +1,42 @@
+# Compares R fixest::feols with Python pyfixest.feols on the same panel data
+# (two-way fixed effects, standard errors clustered by unit).
+#
+# Each side's function only estimates, and is what gets timed. extract() then builds the
+# table from the fitted model with the package's own accessors, timed apart, so no
+# wrapper package (broom, say) is needed and none is part of the comparison.
+title = "fixest vs pyfixest"
+description = "Two-way fixed effects regression with clustered standard errors."
+os = ["linux"]
+
+[a]
+language = "r"
+packages = ["fixest"]
+code = '''
+library(fixest)
+extract <- function(fit) {
+  data.frame(term = names(coef(fit)), estimate = coef(fit), std_error = se(fit), row.names = NULL)
+}
+function(data) feols(y ~ x1 + x2 | unit + period, data, vcov = ~unit)
+'''
+
+[b]
+language = "python"
+packages = ["pyfixest"]
+code = '''
+import pandas as pd
+import pyfixest as pf
+def run(data):
+    return pf.feols("y ~ x1 + x2 | unit + period", data, vcov={"CRV1": "unit"})
+def extract(fit):
+    return pd.DataFrame({"estimate": fit.coef(), "std_error": fit.se()})
+'''
+
+[data]
+generator = "panel/v1"
+sizes = [10000, 100000]
+seed = 1
+
+[data.params]
+
+[compare]
+preset = "statistics"
