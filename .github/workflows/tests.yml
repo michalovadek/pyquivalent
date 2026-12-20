@@ -63,7 +63,9 @@ jobs:
       - run: Rscript --version
       - run: uv sync --locked
       - run: uv run --locked pytest -q -rs 2>&1 | tee pytest.log
-      # Failed tests as annotations: they show on the run's page and through the API
-      # without opening the log.
+      # The end of pytest's output as one annotation, which shows on the run's page and
+      # through the API without opening the log.
       - if: failure()
-        run: grep -E '^(FAILED|ERROR) ' pytest.log | head -50 | sed 's/^/::error::/' || true
+        run: |
+          tail -n 80 pytest.log | perl -pe 's/\e\[[0-9;]*[A-Za-z]//g; s/\r$//; s/%/%25/g' > tail.txt
+          echo "::error title=pytest output, last 80 lines::$(awk 'BEGIN { ORS = "%0A" } { print }' tail.txt)"
