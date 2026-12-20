@@ -359,7 +359,7 @@ def test_build_dir_allows_execution(tmp_path):
         # A program that runs from any directory (a venv's python.exe is a launcher that
         # needs its pyvenv.cfg).
         exe = build_dir / "cmd.exe"
-        shutil.copy2(os.environ.get("ComSpec", r"C:\Windows\System32\cmd.exe"), exe)
+        shutil.copy2(os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe"), exe)
     else:
         exe = build_dir / "hello.sh"
         exe.write_text("#!/bin/sh\necho 1\n")
