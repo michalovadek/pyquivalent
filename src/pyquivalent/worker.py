@@ -234,7 +234,7 @@ def _make_job(proc: subprocess.Popen[bytes]) -> Any:
         info = _Extended()
         info.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         ok = k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
-        if not ok or not k32.AssignProcessToJobObject(job, int(proc._handle)):  # ty: ignore[missing-attribute]
+        if not ok or not k32.AssignProcessToJobObject(job, int(cast(Any, proc)._handle)):
             k32.CloseHandle(job)
             return None
         return job
@@ -244,6 +244,8 @@ def _make_job(proc: subprocess.Popen[bytes]) -> Any:
 
 def _terminate_job(job: Any) -> bool:
     """Kill every process in the job object; True if Windows reports success."""
+    if sys.platform != "win32":
+        return False
     import ctypes
 
     k32 = ctypes.WinDLL("kernel32")
@@ -252,6 +254,8 @@ def _terminate_job(job: Any) -> bool:
 
 
 def _close_job(job: Any) -> None:
+    if sys.platform != "win32":
+        return
     import ctypes
 
     k32 = ctypes.WinDLL("kernel32")

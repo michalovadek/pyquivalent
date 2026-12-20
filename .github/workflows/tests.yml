@@ -62,4 +62,8 @@ jobs:
       # The R tests skip when Rscript is missing; here a missing R is an error.
       - run: Rscript --version
       - run: uv sync --locked
-      - run: uv run --locked pytest -q -rs
+      - run: uv run --locked pytest -q -rs 2>&1 | tee pytest.log
+      # Failed tests as annotations: they show on the run's page and through the API
+      # without opening the log.
+      - if: failure()
+        run: grep -E '^(FAILED|ERROR) ' pytest.log | head -50 | sed 's/^/::error::/' || true
