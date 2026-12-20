@@ -356,8 +356,10 @@ def test_build_dir_allows_execution(tmp_path):
         plain = target.parent / "plain"
         plain.mkdir()
         assert aces(build_dir) and aces(build_dir) == aces(plain)
-        exe = build_dir / Path(sys.executable).name
-        shutil.copy2(sys.executable, exe)
+        # A program that runs from any directory (a venv's python.exe is a launcher that
+        # needs its pyvenv.cfg).
+        exe = build_dir / "cmd.exe"
+        shutil.copy2(os.environ.get("ComSpec", r"C:\Windows\System32\cmd.exe"), exe)
     else:
         exe = build_dir / "hello.sh"
         exe.write_text("#!/bin/sh\necho 1\n")
@@ -365,7 +367,7 @@ def test_build_dir_allows_execution(tmp_path):
         umask = os.umask(0)
         os.umask(umask)
         assert stat.S_IMODE(build_dir.stat().st_mode) == 0o777 & ~umask
-    args = [str(exe)] + (["-c", "print(1)"] if sys.platform == "win32" else [])
+    args = [str(exe)] + (["/d", "/c", "echo 1"] if sys.platform == "win32" else [])
     assert subprocess.run(args, capture_output=True, text=True, check=True).stdout.strip() == "1"
 
 
