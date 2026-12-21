@@ -203,7 +203,7 @@ def test_default_out_dir() -> None:
     assert cli.default_out_dir("ü", now) == Path("pyq-runs") / "20261216T101530Z-run"
 
 
-def test_cli_integrity_needs_side_users(valid: Path, tmp_path: Path, capsys, monkeypatch) -> None:
+def test_cli_sandbox_sets_the_integrity(valid: Path, tmp_path: Path, capsys, monkeypatch) -> None:
     seen: dict = {}
 
     def fake_run(sub, out, **kwargs):
@@ -213,21 +213,18 @@ def test_cli_integrity_needs_side_users(valid: Path, tmp_path: Path, capsys, mon
     monkeypatch.setattr(cli, "run_submission", fake_run)
     out = ["--out", str(tmp_path / "o")]
     assert cli.main(["run", str(valid), *out, "--integrity", "isolated-users"]) == 2
-    assert "--side-user-a" in capsys.readouterr().err
-    assert cli.main(["run", str(valid), *out, "--side-user-a", "pyq-a"]) == 2
-    assert "both" in capsys.readouterr().err
-    users = ["--side-user-a", "pyq-a", "--side-user-b", "pyq-b"]
-    assert cli.main(["run", str(valid), *out, *users, "--integrity", "shared-user"]) == 2
+    assert "--sandbox systemd" in capsys.readouterr().err
+    units = ["--sandbox", "systemd"]
+    assert cli.main(["run", str(valid), *out, *units, "--integrity", "shared-user"]) == 2
     with pytest.raises(SystemExit):
-        cli.main(["run", str(valid), *out, *users])
-    assert seen["integrity"] == "isolated-users"
-    assert seen["launch_prefix"] == {
-        "a": ("sudo", "-n", "-u", "pyq-a", "--"), "b": ("sudo", "-n", "-u", "pyq-b", "--"),
-    }  # fmt: skip
+        cli.main(["run", str(valid), *out, *units])
+    assert seen["integrity"] == "isolated-users" and seen["sandbox"].name == "systemd"
     seen.clear()
     with pytest.raises(SystemExit):
         cli.main(["run", str(valid), *out, "--integrity", "shared-user"])
-    assert seen["integrity"] == "shared-user" and seen["launch_prefix"] is None
+    assert seen["integrity"] == "shared-user" and seen["sandbox"].name == "none"
+    with pytest.raises(SystemExit):  # argparse refuses a sandbox it does not know
+        cli.main(["run", str(valid), *out, "--sandbox", "docker"])
 
 
 def test_cli_compare_reports_a_damaged_raw_directory(tmp_path: Path, capsys, monkeypatch) -> None:
@@ -367,7 +364,7 @@ def test_cli_stage_execute_needs_install_first(valid: Path, tmp_path: Path, caps
     assert "install" in err and "Traceback" not in err
 
 
-def _raw_for(valid: Path, out: Path, integrity: str = "shared-user") -> None:
+def _raw_for(valid: Path, out: Path, sandbox: str = "none") -> None:
     """A raw/ as the install stage leaves it, for the submission in ``valid``."""
     from pyquivalent.submission import load_submission
 
@@ -375,7 +372,8 @@ def _raw_for(valid: Path, out: Path, integrity: str = "shared-user") -> None:
     raw.mkdir(parents=True)
     sub = load_submission(valid)
     (raw / "submission.json").write_text(json.dumps(sub.to_json()), encoding="utf-8")
-    (raw / "run.json").write_text(json.dumps({"integrity": integrity}), encoding="utf-8")
+    run = {"integrity": "shared-user", "sandbox": sandbox}
+    (raw / "run.json").write_text(json.dumps(run), encoding="utf-8")
 
 
 def test_cli_stage_refuses_a_raw_directory_of_another_submission(
@@ -389,12 +387,12 @@ def test_cli_stage_refuses_a_raw_directory_of_another_submission(
     assert "different submission" in err and "Traceback" not in err
 
 
-def test_cli_stage_refuses_a_different_integrity(valid: Path, tmp_path: Path, capsys) -> None:
+def test_cli_stage_refuses_a_different_sandbox(valid: Path, tmp_path: Path, capsys) -> None:
     out = tmp_path / "o"
-    _raw_for(valid, out, integrity="isolated-users")
+    _raw_for(valid, out, sandbox="systemd")
     args = ["run", str(valid), "--out", str(out), "--stage", "execute"]
     assert cli.main([*args, "--integrity", "shared-user"]) == 2
-    assert "side users" in capsys.readouterr().err
+    assert "--sandbox" in capsys.readouterr().err
 
 
 def test_cli_stage_keeps_the_traceback_of_a_real_error(

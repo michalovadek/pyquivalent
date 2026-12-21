@@ -1,14 +1,15 @@
 """The command-line tool.
 
 - ``pyquivalent run <file> [--out DIR] [--sizes 10000,...] [--quick] [--integrity L]
-  [--side-user-a USER --side-user-b USER] [--stage install|execute|compare|all]`` runs a
-  submission and prints the summary. The exit code is 0 whatever the sides' agreement: the
-  record holds degrees, never verdicts. ``--stage`` runs one stage only (CI runs install,
-  execute and compare as separate steps or jobs; every stage after install needs the same
-  file, sizes and side users); a stage before compare prints where ``raw/`` is.
-  ``--side-user-a/-b`` run each side as its own OS user (``sudo -n -u USER``), which makes
-  the integrity ``isolated-users``; without them ``--integrity`` is ``local`` (the
-  default) or ``shared-user``. An inconsistent combination is a usage error.
+  [--sandbox none|systemd] [--stage install|execute|compare|all]`` runs a submission and
+  prints the summary. The exit code is 0 whatever the sides' agreement: the record holds
+  degrees, never verdicts. ``--stage`` runs one stage only (CI runs install, execute and
+  compare as separate steps or jobs; every stage after install needs the same file, sizes
+  and sandbox); a stage before compare prints where ``raw/`` is. ``--sandbox systemd``
+  (Linux) runs every side process as a systemd unit of the side's own user, ``pyq-a`` or
+  ``pyq-b`` (``pyquivalent.sandbox``), which makes the integrity ``isolated-users``;
+  without it ``--integrity`` is ``local`` (the default) or ``shared-user``. An
+  inconsistent combination is a usage error.
 - ``pyquivalent --version`` prints the engine's version.
 - ``pyquivalent validate <file>`` prints the normalised submission, or its problems.
 - ``pyquivalent compare <out_dir>`` reruns only the compare stage on ``out_dir/raw``.
@@ -39,7 +40,8 @@ from .envs import InfraError
 from .frame import FrameError, fingerprint, write_frame
 from .generators import GENERATORS, RecipeError, generate
 from .record import INTEGRITY_LEVELS
-from .run import STAGES, StageError, derive_integrity, run_submission, sudo_prefix
+from .run import STAGES, StageError, derive_integrity, run_submission
+from .sandbox import sandbox_named
 from .submission import SubmissionError, load_submission
 from .summary import format_summary
 
@@ -109,10 +111,13 @@ def _parser() -> argparse.ArgumentParser:
         choices=INTEGRITY_LEVELS,
         help="the record's integrity (default: isolated-users with side users, else local)",
     )
-    for side in ("a", "b"):
-        run.add_argument(
-            f"--side-user-{side}", metavar="USER", help=f"run side {side.upper()} as USER (sudo)"
-        )
+    run.add_argument(
+        "--sandbox",
+        choices=("none", "systemd"),
+        default="none",
+        help="start side processes as they are (none) or as systemd units of the users "
+        "pyq-a and pyq-b (systemd, Linux)",
+    )
     run.add_argument(
         "--stage",
         choices=STAGE_CHOICES,
@@ -150,17 +155,16 @@ def _run(args: argparse.Namespace) -> int:
     if args.quick:
         speed = replace(speed, **QUICK)
     out = args.out or default_out_dir(sub.title)
-    users = {"a": args.side_user_a, "b": args.side_user_b}
+    sandbox = sandbox_named(args.sandbox)
     try:
-        prefix = {s: sudo_prefix(u) for s, u in users.items() if u is not None} or None
-        integrity = derive_integrity(args.integrity, prefix)
+        integrity = derive_integrity(args.integrity, sandbox)
     except ValueError as exc:
         _print(f"pyquivalent: {exc}", err=True)
         return EXIT_USAGE
     stages = STAGES if args.stage == "all" else (args.stage,)
     try:
         path = run_submission(
-            sub, out, speed=speed, integrity=integrity, stages=stages, launch_prefix=prefix
+            sub, out, speed=speed, integrity=integrity, stages=stages, sandbox=sandbox
         )
     except StageError as exc:
         _print(f"pyquivalent: cannot run the {args.stage} stage: {exc}", err=True)

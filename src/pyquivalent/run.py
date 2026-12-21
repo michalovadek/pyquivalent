@@ -19,20 +19,18 @@ separate processes or on separate machines.
 A run has trigger ``"local"`` (the registry stamps its own). Its idempotency key is
 ``sha256(content hash + trigger + UTC date + OS)``.
 
-**Integrity** follows from the launch prefix (``derive_integrity``): with each side
-running as its own OS user (``sudo_prefix``, for both sides, different users) it is
-``isolated-users``, which cannot be claimed otherwise; without a prefix it is ``local``
-(the default) or ``shared-user``. An execute stage run separately must be given the
-prefixes the install stage recorded the integrity for.
+**Integrity** follows from the sandbox (``derive_integrity``): with each side's processes
+started as systemd units of its own user (``SystemdSandbox``) it is ``isolated-users``,
+which cannot be claimed otherwise; without isolation it is ``local`` (the default) or
+``shared-user``. ``run.json`` records the sandbox, and a later stage run separately must
+use the same one.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
-import re
 import secrets
-from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -53,12 +51,12 @@ from .raw import (
     tail_of,
     write_json,
 )
+from .sandbox import Sandbox
 from .submission import Submission
 
 STAGES = ("install", "execute", "compare")
 INTEGRITY = "local"  # record.INTEGRITY_LEVELS lists the others
 ISOLATED = "isolated-users"
-_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")  # a portable POSIX user name
 
 
 class StageError(ValueError):
@@ -66,43 +64,28 @@ class StageError(ValueError):
     submission's run, or one installed for another integrity): a usage error."""
 
 
-def sudo_prefix(user: str) -> tuple[str, ...]:
-    """The launch prefix that runs a side as ``user``: ``sudo -n -u <user> --`` (``-n``:
-    fail rather than ask for a password). The worker passes the side's environment
-    through it explicitly (``worker.SIDE_ENV_VARS``)."""
-    if not _USER.fullmatch(user):
-        raise ValueError(f"not a user name: {user!r}")
-    return ("sudo", "-n", "-u", user, "--")
-
-
-def derive_integrity(
-    requested: str | None, launch_prefix: Mapping[str, tuple[str, ...]] | None
-) -> str:
-    """The record's integrity level from the launch prefixes (see the module docstring);
-    ValueError for a level the prefixes do not support."""
+def derive_integrity(requested: str | None, sandbox: Sandbox) -> str:
+    """The record's integrity level from the sandbox (see the module docstring);
+    ValueError for a level the sandbox does not support."""
     if requested is not None and requested not in record.INTEGRITY_LEVELS:
         levels = ", ".join(record.INTEGRITY_LEVELS)
         raise ValueError(f"unknown integrity level {requested!r}; choose from {levels}")
-    prefixes = {s: tuple(p) for s, p in (launch_prefix or {}).items() if p}
-    if not prefixes:
+    if not sandbox.isolated:
         if requested == ISOLATED:
             raise ValueError(
-                f"integrity {ISOLATED!r} needs each side to run as its own OS user "
-                "(a launch prefix for each side: --side-user-a and --side-user-b)"
+                f"integrity {ISOLATED!r} needs each side to run as its own OS user, in "
+                "systemd units (--sandbox systemd)"
             )
         return requested or INTEGRITY
-    if set(prefixes) != set(SIDES):
-        raise ValueError("a launch prefix (side user) is needed for both sides, or neither")
-    if prefixes["a"] == prefixes["b"]:
-        raise ValueError("the two sides must run as different users")
     if requested not in (None, ISOLATED):
         raise ValueError(
-            f"sides running as their own users make the integrity {ISOLATED!r}, not {requested!r}"
+            f"sides running in the {sandbox.name} sandbox make the integrity {ISOLATED!r}, "
+            f"not {requested!r}"
         )
     return ISOLATED
 
 
-def _start_run(sub: Submission, out_dir: Path, integrity: str) -> None:
+def _start_run(sub: Submission, out_dir: Path, integrity: str, sandbox: Sandbox) -> None:
     """A fresh raw/ with the run's identity and the normalised submission."""
     raw = out_dir / "raw"
     if raw.exists():
@@ -119,6 +102,7 @@ def _start_run(sub: Submission, out_dir: Path, integrity: str) -> None:
         "started": started.isoformat(timespec="seconds").replace("+00:00", "Z"),
         "trigger": "local",
         "integrity": integrity,
+        "sandbox": sandbox.name,
         "idempotency_key": "sha256:" + hashlib.sha256(blob.encode("utf-8")).hexdigest(),
         "pyquivalent_version": __version__,
     }
@@ -187,7 +171,7 @@ def run_submission(
     speed: SpeedSettings = SpeedSettings(),  # noqa: B008 - frozen dataclass
     integrity: str | None = None,
     stages: tuple[str, ...] = STAGES,
-    launch_prefix: Mapping[str, tuple[str, ...]] | None = None,
+    sandbox: Sandbox | None = None,
 ) -> Path:
     """Run the given stages of ``sub`` into ``out_dir``.
 
@@ -195,26 +179,26 @@ def run_submission(
     environments. ``execute`` measures every size. ``compare`` reads ``raw/`` only and
     writes ``out_dir/record.json``. Returns the record's path when ``compare`` ran,
     otherwise ``out_dir/raw``. Raises ``InfraError`` on a network or service outage.
-    ``launch_prefix`` maps a side to a command prefix for its processes (CI:
-    ``sudo_prefix``); ``integrity`` is the record's integrity level, derived from the
-    prefixes when None (``derive_integrity``). A stage that cannot go on in ``out_dir``
-    raises ``StageError``.
+    ``sandbox`` starts every side process (default: none, as the current user);
+    ``integrity`` is the record's integrity level, derived from the sandbox when None
+    (``derive_integrity``). A stage that cannot go on in ``out_dir`` raises ``StageError``.
     """
     unknown = [s for s in stages if s not in STAGES]
     if unknown:
         raise ValueError(f"unknown stages {unknown}; choose from {', '.join(STAGES)}")
-    level = derive_integrity(integrity, launch_prefix)
+    sandbox = sandbox if sandbox is not None else Sandbox()
+    level = derive_integrity(integrity, sandbox)
     out_dir = Path(out_dir).resolve()
     raw = out_dir / "raw"
     if "install" in stages:
-        _start_run(sub, out_dir, level)
+        _start_run(sub, out_dir, level, sandbox)
         _install(out_dir)
     else:
         if not (raw / "run.json").is_file():
             raise StageError(f"{raw} holds no run; run the install stage first")
         try:
             installed = load_submission(raw)
-            recorded = read_json(raw / "run.json").get("integrity")
+            recorded = read_json(raw / "run.json").get("sandbox", "none")
         except (OSError, ValueError, AttributeError) as exc:  # SubmissionError too
             raise StageError(
                 f"{raw} cannot be read ({type(exc).__name__}); run the install stage again"
@@ -224,13 +208,13 @@ def run_submission(
                 f"{raw} belongs to a different submission: give every stage the same file "
                 "and --sizes"
             )
-        if "execute" in stages and (recorded == ISOLATED) != (level == ISOLATED):
+        if "execute" in stages and recorded != sandbox.name:
             raise StageError(
-                f"{raw} was installed for integrity {recorded!r}, but this execute stage "
-                f"gives {level!r}: give every stage the same side users"
+                f"{raw} was installed in the sandbox {recorded!r}, but this execute stage "
+                f"uses {sandbox.name!r}: give every stage the same --sandbox"
             )
     if "execute" in stages:
-        execute_stage(out_dir, limits=limits, speed=speed)
+        execute_stage(out_dir, limits=limits, speed=speed, sandbox=sandbox)
     if "compare" in stages:
         return compare_stage(out_dir)
     return raw

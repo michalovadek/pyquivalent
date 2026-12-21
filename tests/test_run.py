@@ -531,24 +531,28 @@ def test_classify_worker_failures() -> None:
 # ---------------------------------------------------------------- integrity
 
 
-def test_integrity_follows_the_launch_prefix() -> None:
-    from pyquivalent.run import derive_integrity, sudo_prefix
+def test_integrity_follows_the_sandbox() -> None:
+    from pyquivalent.run import derive_integrity
+    from pyquivalent.sandbox import Sandbox, SystemdSandbox
 
-    users = {"a": sudo_prefix("pyq-a"), "b": sudo_prefix("pyq-b")}
-    assert sudo_prefix("pyq-a") == ("sudo", "-n", "-u", "pyq-a", "--")
-    assert derive_integrity(None, None) == "local"
-    assert derive_integrity("shared-user", None) == "shared-user"
-    assert derive_integrity("local", {}) == "local"
-    assert derive_integrity(None, users) == "isolated-users"
-    assert derive_integrity("isolated-users", users) == "isolated-users"
-    with pytest.raises(ValueError, match="own OS user"):
-        derive_integrity("isolated-users", None)  # cannot be claimed without a prefix
+    plain, units = Sandbox(), SystemdSandbox()
+    assert derive_integrity(None, plain) == "local"
+    assert derive_integrity("shared-user", plain) == "shared-user"
+    assert derive_integrity("local", plain) == "local"
+    assert derive_integrity(None, units) == "isolated-users"
+    assert derive_integrity("isolated-users", units) == "isolated-users"
+    with pytest.raises(ValueError, match="--sandbox systemd"):
+        derive_integrity("isolated-users", plain)  # cannot be claimed without units
     with pytest.raises(ValueError, match="isolated-users"):
-        derive_integrity("shared-user", users)
-    with pytest.raises(ValueError, match="both sides"):
-        derive_integrity(None, {"a": sudo_prefix("pyq-a")})
-    with pytest.raises(ValueError, match="different"):
-        derive_integrity(None, {"a": sudo_prefix("pyq"), "b": sudo_prefix("pyq")})
-    for bad in ("-s", "root;x", "", "a b"):
-        with pytest.raises(ValueError):
-            sudo_prefix(bad)
+        derive_integrity("shared-user", units)
+
+
+def test_execute_stage_refuses_another_sandbox(tmp_path: Path) -> None:
+    from pyquivalent.run import StageError
+    from pyquivalent.sandbox import SystemdSandbox
+
+    sub = submission(py_side(LSTSQ), py_side(LSTSQ))
+    run_submission(sub, tmp_path / "out", stages=("install",))
+    units = SystemdSandbox(root=tmp_path / "srv")
+    with pytest.raises(StageError, match=r"'none'.*'systemd'"):
+        run_submission(sub, tmp_path / "out", stages=("execute",), sandbox=units)
