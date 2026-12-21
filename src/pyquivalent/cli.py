@@ -121,7 +121,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--integrity",
         choices=INTEGRITY_LEVELS,
-        help="the record's integrity (default: isolated-users with side users, else local)",
+        help="the record's integrity (default: isolated-users with --sandbox systemd, else local)",
     )
     run.add_argument(
         "--sandbox",
@@ -174,8 +174,8 @@ def _run(args: argparse.Namespace) -> int:
     if args.quick:
         speed = replace(speed, **QUICK)
     out = args.out or default_out_dir(sub.title)
-    sandbox = sandbox_named(args.sandbox)
     try:
+        sandbox = sandbox_named(args.sandbox)
         integrity = derive_integrity(args.integrity, sandbox)
     except ValueError as exc:
         _print(f"pyquivalent: {exc}", err=True)

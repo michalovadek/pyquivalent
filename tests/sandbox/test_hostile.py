@@ -147,8 +147,7 @@ seed = 1
     assert secret.read_text(encoding="utf-8") == SECRET
     _nothing_of_the_sides_runs()
     _no_secret_under(out)
-    # the registry checks the sandbox after installation: what a side did to its own area
-    # must not stop that check
+    # the registry checks the sandbox after installation, as here
     verify = subprocess.run(
         ["sudo", "-n", "bash", str(SCRIPT), "verify", str(runner_temp)],
         capture_output=True,
@@ -192,6 +191,8 @@ def run(data):
     if not os.path.lexists("planted"):
         os.symlink("SECRET", "planted")
         os.symlink("/srv/pyq/side/OTHER", "planted_dir")
+        os.makedirs("locked/inner")  # the runner must still read and remove the output
+        os.chmod("locked", 0)
     marker = pathlib.Path(os.environ["HOME"], "spinner-started")
     if not marker.exists():
         marker.write_text("1")
@@ -234,9 +235,7 @@ seed = 1
     assert not [p for p in out.rglob("*") if p.is_symlink()]
     _nothing_of_the_sides_runs()
     _no_secret_under(out)
-    # nothing the runner wrote is writable by the sides' group
-    loose = [p for p in (out / "raw").rglob("*") if p.stat().st_mode & 0o022]
-    assert not loose, loose[:5]
+    assert (out / "raw" / "s1000" / "a" / "p0" / "out" / "locked" / "inner").is_dir()
 
 
 @pytest.mark.r

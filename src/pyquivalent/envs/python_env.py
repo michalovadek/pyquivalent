@@ -312,7 +312,7 @@ def _build_confined(
     env = _uv_env(confine)
     try:
         code, out = run_logged(
-            [uv, "python", "install", "--no-config", python],
+            [uv, "python", "install", "--no-config", "--no-bin", python],
             log=log, env=env, cwd=log.parent, timeout_s=VENV_TIMEOUT_S,
         )  # fmt: skip
     except subprocess.TimeoutExpired:
@@ -320,8 +320,7 @@ def _build_confined(
     if code != 0:
         raise install_failure(f"installing Python {python} failed (uv exit {code})", out)
     target = confine.area / "envs" / f"py-{key[:KEY_CHARS]}"
-    if target.exists():
-        confine.sandbox.remove(target)
+    confine.sandbox.remove(target)
     side_uv = confine.sandbox.uv() or uv
 
     def in_unit(args: list[str], what: str, timeout_s: float) -> None:

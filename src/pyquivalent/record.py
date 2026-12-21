@@ -17,7 +17,7 @@ sizes[...], envs{a, b}``. ``pyquivalent_version`` is the version that installed 
 executed the run; ``run.compare_version`` and ``run.compared_at`` are the version and UTC
 time of the compare stage that built this record. ``run.integrity`` is one of
 ``INTEGRITY_LEVELS``: ``local`` (a local run, the default), ``isolated-users`` (each side
-as its own OS user, Linux CI; only with a launch prefix per side, see ``run``) or
+as its own OS user, Linux; only with ``--sandbox systemd``, see ``run``) or
 ``shared-user``. Besides the keys the engine plan names, these are part of the contract:
 
 - **No local paths** (``publish``): ``submission.normalized`` keeps only the basename of

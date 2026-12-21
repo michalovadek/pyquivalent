@@ -465,8 +465,7 @@ def _build_confined(
     directory, because a unit has a ``/tmp`` of its own. Nothing is cached across runs.
     """
     lib = confine.area / "envs" / f"r-{key[:KEY_CHARS]}"
-    if lib.exists():
-        confine.sandbox.remove(lib)
+    confine.sandbox.remove(lib)
     repos = None
     if refs:
         tools = _ensure_pak(r, cache, log)

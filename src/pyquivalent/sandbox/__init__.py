@@ -9,7 +9,10 @@ started with ``sudo -n systemd-run`` as the side's user (``pyq-a`` or ``pyq-b``)
   given (``ReadWritePaths``), ``/home`` is an empty tmpfs (``ProtectHome=tmpfs``) and
   ``/tmp`` is the unit's own (``PrivateTmp``);
 - a unit that executes code has its own network namespace with only loopback
-  (``PrivateNetwork=yes``), so no DNS either; an installing unit keeps the network;
+  (``PrivateNetwork=yes``), and ``/run``, where the system's sockets are, is an empty
+  tmpfs, so it cannot reach the resolver over D-Bus either; an installing unit keeps both;
+- shared memory and IPC objects of the side's user are removed when its units end
+  (``RemoveIPC=yes``);
 - every process the unit starts belongs to its cgroup, and stopping the unit kills them
   all (``KillMode=control-group``);
 - variables reach the unit only through ``--setenv``, from ``SANDBOX_ENV_VARS``, so none
@@ -26,7 +29,6 @@ from __future__ import annotations
 
 import contextlib
 import itertools
-import math
 import os
 import subprocess
 import sys
@@ -46,6 +48,7 @@ SANDBOX_ENV_VARS = (
     "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR",
 )  # fmt: skip
 
+ROOT = Path("/srv/pyq")
 TASKS_MAX = 4096
 SUDO_TIMEOUT_S = 30
 
@@ -69,12 +72,10 @@ class Sandbox:
         cwd: Path,
         writable: Sequence[Path] = (),
         network: bool = False,
-        runtime_max_s: float | None = None,
     ) -> tuple[list[str], dict[str, str], Path | None]:
         """The argv, environment and working directory to give ``Popen`` for one side
-        process. ``unit`` names it, ``writable`` lists the paths it may write, ``network``
-        keeps its network and ``runtime_max_s`` stops it after that long; the plain sandbox
-        enforces none of these."""
+        process. ``unit`` names it, ``writable`` lists the paths it may write and
+        ``network`` keeps its network; the plain sandbox enforces none of these."""
         return list(argv), dict(env), cwd
 
     def stop(self, unit: str) -> None:
@@ -119,9 +120,7 @@ class SystemdSandbox(Sandbox):
     isolated = True
     name = "systemd"
 
-    def __init__(
-        self, root: Path = Path("/srv/pyq"), users: Mapping[str, str] | None = None
-    ) -> None:
+    def __init__(self, root: Path = ROOT, users: Mapping[str, str] | None = None) -> None:
         super().__init__()
         self.root = Path(root)
         self.users = dict(users or {"a": "pyq-a", "b": "pyq-b"})
@@ -136,7 +135,6 @@ class SystemdSandbox(Sandbox):
         cwd: Path,
         writable: Sequence[Path] = (),
         network: bool = False,
-        runtime_max_s: float | None = None,
     ) -> tuple[list[str], dict[str, str], Path | None]:
         user = self.users[side]
         area = self.area(side)
@@ -155,9 +153,10 @@ class SystemdSandbox(Sandbox):
             f"PrivateNetwork={'no' if network else 'yes'}",
             "KillMode=control-group",
             f"TasksMax={TASKS_MAX}",
+            "RemoveIPC=yes",
         ]
-        if runtime_max_s:
-            props.append(f"RuntimeMaxSec={math.ceil(runtime_max_s)}")
+        if not network:
+            props.append("TemporaryFileSystem=/run:ro")
         props += [f"ReadWritePaths={Path(p).as_posix()}" for p in writable]
         cmd = [
             "sudo", "-n", "systemd-run", "--quiet", "--pipe", "--wait", "--collect",
@@ -224,5 +223,10 @@ def sandbox_named(name: str) -> Sandbox:
     if name == "none":
         return Sandbox()
     if name == "systemd":
-        return SystemdSandbox()
+        if not (ROOT / "side").is_dir():
+            raise ValueError(
+                f"{ROOT} is not set up for the sides: run "
+                'sudo bash "$(pyquivalent sandbox-script)" setup first'
+            )
+        return SystemdSandbox(ROOT)
     raise ValueError(f"unknown sandbox {name!r}; choose none or systemd")

@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 import pyquivalent.cli as cli
+import pyquivalent.sandbox as sandbox
 from pyquivalent.config import SpeedSettings
 from pyquivalent.envs import InfraError
 from pyquivalent.frame import read_frame
@@ -211,6 +212,8 @@ def test_cli_sandbox_sets_the_integrity(valid: Path, tmp_path: Path, capsys, mon
         raise SystemExit(0)
 
     monkeypatch.setattr(cli, "run_submission", fake_run)
+    monkeypatch.setattr(sandbox, "ROOT", tmp_path)  # as if set up
+    (tmp_path / "side").mkdir()
     out = ["--out", str(tmp_path / "o")]
     assert cli.main(["run", str(valid), *out, "--integrity", "isolated-users"]) == 2
     assert "--sandbox systemd" in capsys.readouterr().err

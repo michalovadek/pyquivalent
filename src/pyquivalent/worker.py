@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import collections
 import contextlib
-import itertools
 import json
 import math
 import os
@@ -44,7 +43,6 @@ LOG_CAP = 1_000_000
 STDERR_TAIL = 4096  # characters of stderr kept for crash messages (see _keep_stderr)
 MAX_SEED = 2**31 - 1
 _EOF = object()
-_UNITS = itertools.count(1)  # unit names for workers given none
 
 
 @dataclass(frozen=True)
@@ -334,7 +332,7 @@ class Worker:
     starts; ``out_dir`` (default ``workdir``) is where it writes and runs; ``log_path``
     (default ``workdir/worker.log``) is the log of everything it printed. ``sandbox``
     starts the process as ``unit`` of ``side``, which may write ``out_dir`` and
-    ``side_writable``, has no network and is stopped after ``runtime_max_s``."""
+    ``side_writable`` and has no network."""
 
     def __init__(
         self,
@@ -348,7 +346,6 @@ class Worker:
         side: str = "a",
         unit: str = "",
         side_writable: Sequence[Path] = (),
-        runtime_max_s: float | None = None,
     ) -> None:
         _check_seed(job)
         self.launch = launch
@@ -361,11 +358,8 @@ class Worker:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self.sandbox = sandbox if sandbox is not None else Sandbox()
         self.side = side
-        self.unit = unit or f"pyq-{side}-{os.getpid()}-{next(_UNITS)}"
+        self.unit = unit
         self.side_writable = tuple(side_writable)
-        self.runtime_max_s = runtime_max_s
-        self._spawned_at: float | None = None
-        self.lifetime_s = 0.0  # spawn to close
         py = launch.language == "python"
         code_file = self.workdir / ("code.py" if py else "code.R")
         code_file.write_text(job["code"], encoding="utf-8", newline="\n")
@@ -524,9 +518,7 @@ class Worker:
                 cwd=self.out_dir,
                 writable=[self.out_dir, *self.side_writable],
                 network=False,
-                runtime_max_s=self.runtime_max_s,
             )
-            self._spawned_at = time.monotonic()
             proc = _spawn(cmd, env, cwd, subprocess.PIPE)
             self._proc = proc
             self._job = _make_job(proc)
@@ -622,8 +614,6 @@ class Worker:
 
     def _close(self) -> None:
         self.kill_tree()
-        if self._spawned_at is not None and not self.lifetime_s:
-            self.lifetime_s = time.monotonic() - self._spawned_at
         for t in self._threads:
             t.join(timeout=2)
         proc = self._proc
@@ -652,13 +642,11 @@ def describe(
     sandbox: Sandbox | None = None,
     side: str = "a",
     unit: str = "",
-    network: bool = False,
 ) -> dict:
     """Run the harness's ``describe`` command (through ``sandbox``, as ``unit`` of
     ``side``, writing only ``out``'s directory) and return the parsed JSON."""
     out = Path(out)
     sb = sandbox if sandbox is not None else Sandbox()
-    unit = unit or f"pyq-{side}-{os.getpid()}-{next(_UNITS)}"
     cmd, env, cwd = sb.command(
         side,
         _command(launch, "describe", str(out)),
@@ -666,7 +654,6 @@ def describe(
         unit=unit,
         cwd=launch.cwd,
         writable=[out.parent],
-        network=network,
     )
     proc = _spawn(cmd, env, cwd, subprocess.DEVNULL)
     try:

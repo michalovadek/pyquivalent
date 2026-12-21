@@ -336,8 +336,8 @@ def test_build_cached_discards_loser(tmp_path):
 
 def test_build_dir_allows_execution(tmp_path):
     # The build directory is renamed into the cache and keeps its permissions, so it must
-    # have the parent's (inherited ACL / umask mode), not mkdtemp's owner-only ones: a
-    # side may run as another user (CI's launch prefix), and programs inside must start.
+    # have the parent's (inherited ACL / umask mode), not mkdtemp's owner-only ones, so
+    # programs inside still start.
     target = tmp_path / "envs" / "py-key"
     target.parent.mkdir()
     build_dir = common.make_build_dir(target)
@@ -720,8 +720,7 @@ class _Units(Sandbox):
                 (root / "side" / side / sub).mkdir(parents=True, exist_ok=True)
         (root / "handoff").mkdir(parents=True, exist_ok=True)
 
-    def command(self, side, argv, env, *, unit, cwd, writable=(), network=False,
-                runtime_max_s=None):  # fmt: skip
+    def command(self, side, argv, env, *, unit, cwd, writable=(), network=False):
         argv = [str(a) for a in argv]
         self.units.append({"side": side, "argv": argv, "unit": unit, "network": network,
                            "writable": list(writable)})  # fmt: skip

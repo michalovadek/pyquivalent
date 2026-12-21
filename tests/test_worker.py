@@ -375,11 +375,10 @@ class Recording(Sandbox):
         self.commands: list[dict] = []
         self.stopped: list[str] = []
 
-    def command(self, side, argv, env, *, unit, cwd, writable=(), network=False,
-                runtime_max_s=None):  # fmt: skip
+    def command(self, side, argv, env, *, unit, cwd, writable=(), network=False):
         self.commands.append(
             {"side": side, "argv": list(argv), "unit": unit, "cwd": cwd,
-             "writable": list(writable), "network": network, "runtime_max_s": runtime_max_s}
+             "writable": list(writable), "network": network}
         )  # fmt: skip
         return super().command(side, argv, env, unit=unit, cwd=cwd)
 
@@ -400,7 +399,6 @@ def test_worker_starts_through_the_sandbox(workers, work) -> None:
         side="b",
         unit="pyq-b-1",
         side_writable=[work / "home"],
-        runtime_max_s=50,
     )
     workers.append(w)
     w.start(60)
@@ -408,9 +406,22 @@ def test_worker_starts_through_the_sandbox(workers, work) -> None:
     [c] = sb.commands
     assert c["side"] == "b" and c["unit"] == "pyq-b-1" and c["cwd"] == out
     assert c["writable"] == [out, work / "home"] and c["network"] is False
-    assert c["runtime_max_s"] == 50
     assert c["argv"][-2:] == ["run", str(work / "w" / "job.json")]
-    assert w.lifetime_s > 0
+
+
+def test_a_side_is_charged_for_its_start_and_calls_only(workers, work) -> None:
+    """Time between calls (the other side's calls, the runner's own work) is not the side's."""
+    from pyquivalent.execute import _Proc, _TrackedWorker
+
+    proc = _Proc(0, work / "p0")
+    w = _TrackedWorker(_py_launch(work), _job(work, OK), work / "w", proc)
+    workers.append(w)
+    t0 = time.monotonic()
+    w.start(60)
+    time.sleep(1.5)
+    w.call(1, save=None, timeout_s=60)
+    w.stop()
+    assert 0 < proc.seconds < time.monotonic() - t0 - 1.4
 
 
 def test_kill_tree_stops_the_unit(workers, work) -> None:

@@ -60,7 +60,7 @@ TAIL_CHARS = 4000
 @dataclass(frozen=True)
 class Environment:
     language: Literal["r", "python"]
-    launch: Launch  # with prefix ()
+    launch: Launch
     managed: bool
     manifest: dict
     as_of: str | None  # ISO date or None
@@ -343,8 +343,6 @@ def describe_env(
         )
     finally:
         confine.sandbox.stop(unit)
-        with contextlib.suppress(OSError):
-            out.unlink()
 
 
 def _describe(launch: Launch, out: Path, timeout_s: float, kw: dict[str, Any]) -> dict:
@@ -518,8 +516,7 @@ def make_build_dir(target: Path) -> Path:
     It is made with ``os.mkdir``'s default mode, so it gets the parent's permissions
     (inherited ACL on Windows, umask on POSIX). ``tempfile.mkdtemp`` would make it
     owner-only (mode 0o700; on Windows since Python 3.13 a protected owner-only ACL), and
-    the rename into the cache keeps that, which locks out a side running as another user
-    (CI's launch prefix).
+    the rename into the cache would keep that.
     """
     while True:  # the name is short: venv paths must stay under Windows' MAX_PATH
         path = target.with_name(f"{target.name}.t{uuid.uuid4().hex[:8]}")

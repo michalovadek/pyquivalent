@@ -13,9 +13,8 @@ first call is made in a fresh process, so its output is still recorded. A side t
 not run at a size runs nothing there, and the other side then makes its first call alone
 (no speed): a side that failed to install (``install_failed`` at every size), and a side
 that timed out (``not_run`` at every larger size, reason ``timed_out_at_smaller_size``),
-and, with ``Limits.side_total_s``, a side whose processes have together lived that long
-(``not_run`` at every later size, reason ``side_time_used``); in a sandbox each of its
-units is also stopped once the side's time left, plus a margin, has passed.
+and, with ``Limits.side_total_s``, a side whose processes have together spent that long
+starting and in calls (``not_run`` at every later size, reason ``side_time_used``).
 Data that cannot be prepared gives ``not_run`` on both sides (reason ``data_error``) and
 a ``data_error`` of kind ``could_not_fetch_source``, ``input_too_large`` or
 ``data_invalid``. ``InfraError`` propagates. Error texts are scrubbed of local paths, then
@@ -39,7 +38,8 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-from collections.abc import Callable, Mapping
+import time
+from collections.abc import Callable, Generator, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -91,24 +91,35 @@ class _Proc:
     variants: list[str] = field(default_factory=list)  # directory names under dir
     warnings: list[str] = field(default_factory=list)  # distinct, in order, MAX_WARNINGS
     warnings_capped: bool = False
-    seconds: float = 0.0  # how long the process lived, spawn to close
+    seconds: float = 0.0  # how long the process spent starting and in calls
 
 
 class _TrackedWorker(Worker):
-    """A Worker that notes its start, first saved call and self-consistency in a _Proc,
-    so they survive an exception raised inside ``measure``."""
+    """A Worker that notes its start, first saved call, self-consistency and time in a
+    _Proc, so they survive an exception raised inside ``measure``. The time counted is
+    the time spent in ``start`` and ``call``: between calls the side waits for the other."""
 
     def __init__(self, launch: Launch, job: Mapping, workdir: Path, proc: _Proc, **kw: Any) -> None:
         super().__init__(launch, job, workdir, **kw)
         self.proc = proc
 
+    @contextlib.contextmanager
+    def _timed(self) -> Generator[None]:
+        t0 = time.monotonic()
+        try:
+            yield
+        finally:
+            self.proc.seconds += time.monotonic() - t0
+
     def start(self, timeout_s: float) -> Ready:
-        ready = super().start(timeout_s)
+        with self._timed():
+            ready = super().start(timeout_s)
         self.proc.ready, self.proc.phase = ready, "call"
         return ready
 
     def call(self, n: int, *, save: Path | None, timeout_s: float) -> CallResult:
-        res = super().call(n, save=save, timeout_s=timeout_s)
+        with self._timed():
+            res = super().call(n, save=save, timeout_s=timeout_s)
         p = self.proc
         if save is not None and p.first is None:
             p.first = res
@@ -118,10 +129,6 @@ class _TrackedWorker(Worker):
         dropped = merge_warnings(p.warnings, res.warnings)
         p.warnings_capped = p.warnings_capped or dropped or res.warnings_capped
         return res
-
-    def _close(self) -> None:
-        super()._close()
-        self.proc.seconds = self.lifetime_s
 
 
 def _classify(
@@ -170,9 +177,6 @@ def _data_error(exc: BaseException) -> dict:
     else:
         kind = "data_invalid"
     return {"kind": kind, "message": f"{type(exc).__name__}: {exc}"}
-
-
-UNIT_MARGIN_S = 30  # a unit outlives its side's time left by this much before it is stopped
 
 
 def rng_seed(run_id: str, size: int) -> int:
@@ -281,9 +285,8 @@ class _Execution:
         }
         if s.language == "python":
             job["frame"] = s.frame or "pandas"
-        launch = replace(self.launches[side], cwd=out)
         return _TrackedWorker(
-            launch,
+            self.launches[side],
             job,
             pdir / "job",
             proc,
@@ -293,7 +296,6 @@ class _Execution:
             side=side,
             unit=self.sandbox.unit_name(side, self.run_id),
             side_writable=self.side_writable[side],
-            runtime_max_s=None if (left := self.time_left(side)) is None else left + UNIT_MARGIN_S,
         )
 
     def fail(self, st: _Size, side: str, exc: BaseException) -> None:
@@ -339,6 +341,7 @@ class _Execution:
             other = "b" if side == "a" else "a"
             if not any(p.first for p in st.procs[other]):
                 for p in st.procs[other]:
+                    self.used[other] += p.seconds
                     self.sandbox.remove(p.dir)
                 st.procs[other] = []
                 self.single(other, st)

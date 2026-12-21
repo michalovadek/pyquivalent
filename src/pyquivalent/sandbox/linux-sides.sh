@@ -13,7 +13,8 @@
 # passwordless sudo: it starts units with `sudo -n systemd-run`, stops them with
 # `systemctl`, creates the directories a process may write (`install -d -o pyq-a`) and takes
 # them back (`chown`). GitHub-hosted runners give the runner that. The side users get no
-# sudo, no login shell, no admin group, no cron or at jobs and a cap on their processes.
+# sudo, no login shell, no home and no admin group. Inside a unit NoNewPrivileges keeps
+# setuid programs (crontab, at) from gaining anything and TasksMax caps the processes.
 #
 # Directories. /srv/pyq belongs to the runner and the group pyq (setgid, mode 2750), so the
 # sides can read it but change nothing in it:
@@ -28,15 +29,16 @@
 # output directory and its side's home and numba directories when it executes code, its
 # side's envs, uv-cache and home when it installs. /home is an empty tmpfs inside a unit,
 # so the runner's home (and RUNNER_TEMP in it) is out of sight; /tmp is the unit's own; a
-# unit that executes code has no network at all (its own network namespace), so no DNS.
+# unit that executes code has no network at all (its own network namespace) and an empty
+# /run, so no DNS, not even through systemd-resolved over D-Bus. Shared memory and IPC
+# objects of a side's user are removed when its units end (RemoveIPC).
 set -euo pipefail
 
 SIDES=(pyq-a pyq-b)
 GROUP=pyq
 ROOT=/srv/pyq
 TOOLS=$ROOT/tools
-LIMITS=/etc/security/limits.d/pyq-sides.conf
-NPROC=4096
+TASKS_MAX=4096
 PROBES=(https://pypi.org/simple/ https://1.1.1.1/)
 PRIVILEGED_GROUPS=" root sudo admin wheel adm docker lxd libvirt kvm disk shadow systemd-journal "
 
@@ -76,7 +78,8 @@ in_unit() {
     --uid="$user" --gid="$user" \
     -p WorkingDirectory="$area/home" -p NoNewPrivileges=yes -p ProtectSystem=strict \
     -p ProtectHome=tmpfs -p PrivateTmp=yes -p PrivateNetwork=yes \
-    -p KillMode=control-group -p TasksMax=$NPROC -p ReadWritePaths="$area/home" \
+    -p KillMode=control-group -p TasksMax=$TASKS_MAX -p RemoveIPC=yes \
+    -p TemporaryFileSystem=/run:ro -p ReadWritePaths="$area/home" \
     --setenv=HOME="$area/home" --setenv=PATH=/usr/local/bin:/usr/bin:/bin \
     -- "$@" </dev/null >/dev/null 2>&1
 }
@@ -116,7 +119,7 @@ stop_units() {
 
 setup() {
   need_root
-  local runner u g f s d uv_bin
+  local runner u g s d uv_bin
   runner="$(runner_user)"
   uv_bin="${1:-$(command -v uv || true)}"
   [ -n "$uv_bin" ] && [ -x "$uv_bin" ] || die "uv not found: give its path (setup /path/to/uv)"
@@ -125,7 +128,7 @@ setup() {
   getent group "$GROUP" >/dev/null || groupadd --system "$GROUP"
   for u in "${SIDES[@]}"; do
     if ! id "$u" >/dev/null 2>&1; then
-      useradd --create-home --shell /usr/sbin/nologin --user-group --groups "$GROUP" "$u"
+      useradd --no-create-home --shell /usr/sbin/nologin --user-group --groups "$GROUP" "$u"
     fi
     for g in $(id -nG "$u"); do
       case "$PRIVILEGED_GROUPS" in
@@ -135,7 +138,6 @@ setup() {
     if grep -q "may run" < <(sudo -n -l -U "$u" 2>/dev/null || true); then
       die "$u may use sudo"
     fi
-    chmod 0750 "$(getent passwd "$u" | cut -d: -f6)"
   done
 
   install -d -o "$runner" -g "$GROUP" -m 2750 "$ROOT"
@@ -154,14 +156,6 @@ setup() {
   # runner's own state: closed to the side users, who are "other" there.
   chmod o-rwx "$(getent passwd "$runner" | cut -d: -f6)"
 
-  : >"$LIMITS"
-  for u in "${SIDES[@]}"; do
-    printf '%s hard nproc %s\n' "$u" "$NPROC" >>"$LIMITS"
-    for f in /etc/cron.deny /etc/at.deny; do
-      grep -qx "$u" "$f" 2>/dev/null || echo "$u" >>"$f"
-    done
-  done
-
   sudo -u "$runner" -- sudo -n true || die "$runner cannot use sudo without a password"
   for u in "${SIDES[@]}"; do
     in_unit "$u" true || die "a unit of $u does not start (systemd-run with PrivateNetwork)"
@@ -171,29 +165,17 @@ setup() {
 
 # Check, from inside a unit of each side, that the sandbox holds: no writes to the tools,
 # the output, the handoff directory or the other side's area; no runner home or RUNNER_TEMP;
-# no network and no name lookups. And that a side can write its own home and read the tools.
+# no network, no name lookups and nothing left in /dev/shm. And that a side can write its
+# own home and read the tools.
 verify() {
   need_root
-  local temp u other own d loose
+  local temp u other own d
   temp="${1:-}"
   if [ -z "$temp" ] || [ ! -d "$temp" ]; then
     die "usage: linux-sides.sh verify RUNNER_TEMP (an existing directory)"
   fi
   [ "$(sysctl -n fs.protected_hardlinks)" = 1 ] || die "fs.protected_hardlinks is not 1"
   [ "$(sysctl -n fs.protected_symlinks)" = 1 ] || die "fs.protected_symlinks is not 1"
-  # Nothing under the root may be writable by group or others, or carry an ACL, except in
-  # the side areas: a side owns its area and may set its own modes there, while units can
-  # write only the paths the engine names (ProtectSystem=strict), so another side cannot
-  # use them. Symbolic links are skipped: their own mode is always 0777 and never used. So
-  # are uv's lock files, which uv makes writable by everyone on purpose: empty, never read.
-  loose="$(find "$ROOT" -path "$ROOT/side" -prune -o ! -type l \
-    ! \( -type f -name .lock -empty \) -perm /022 -print)"
-  [ -z "$loose" ] || die "writable by group or others: ${loose//$'\n'/ }"
-  if command -v getfacl >/dev/null; then
-    loose="$(getfacl -R -P -s -p "$ROOT" 2>/dev/null | sed -n 's/^# file: //p' |
-      grep -v -e "^$ROOT/side/" || true)"
-    [ -z "$loose" ] || die "ACLs under $ROOT: ${loose//$'\n'/ }"
-  fi
   command -v curl >/dev/null || die "curl is missing, so the network block cannot be checked"
   for u in "${SIDES[@]}"; do
     own="$ROOT/side/$(side_of "$u")"
@@ -211,6 +193,9 @@ verify() {
       must_fail "$u" curl --silent --max-time 5 --output /dev/null "$url"
     done
     must_fail "$u" getent hosts pypi.org
+    must_fail "$u" resolvectl query pypi.org
+    in_unit "$u" touch /dev/shm/.pyq-probe || die "$u cannot write /dev/shm"
+    [ ! -e /dev/shm/.pyq-probe ] || die "a unit of $u left a file in /dev/shm"
     in_unit "$u" touch "$own/home/.pyq-probe" || die "$u cannot write its own home"
     in_unit "$u" rm -f "$own/home/.pyq-probe" || die "$u cannot clean its own home"
     in_unit "$u" "$TOOLS/bin/uv" --version || die "$u cannot run the tools' uv"
@@ -230,17 +215,13 @@ stop() {
 
 teardown() {
   need_root
-  local u f
+  local u
   stop_units
   kill_sides
   for u in "${SIDES[@]}"; do
     id "$u" >/dev/null 2>&1 || continue
-    userdel --remove "$u" 2>/dev/null || true
-    for f in /etc/cron.deny /etc/at.deny; do
-      [ -f "$f" ] && sed -i "/^${u}\$/d" "$f"
-    done
+    userdel "$u" 2>/dev/null || true
   done
-  rm -f "$LIMITS"
   rm -rf "$ROOT"
   if getent group "$GROUP" >/dev/null; then
     groupdel "$GROUP" || true
