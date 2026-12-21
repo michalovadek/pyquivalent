@@ -179,7 +179,8 @@ def test_timeout_marks_larger_sizes_not_run(tmp_path: Path) -> None:
 
 
 def test_side_total_stops_later_sizes(tmp_path: Path) -> None:
-    sub = submission(py_side(LSTSQ), py_side(LSTSQ), sizes=(1000, 10000))
+    slow_load = "import time\ntime.sleep(1)\n" + LSTSQ  # each process lives at least 1 s
+    sub = submission(py_side(slow_load), py_side(slow_load), sizes=(1000, 10000))
     limits = Limits(side_budget_s=60, side_total_s=0.5)  # the first size uses it up
     rec = load_record(run_submission(sub, tmp_path / "out", limits=limits, speed=FAST))
     first, second = rec["sizes"]

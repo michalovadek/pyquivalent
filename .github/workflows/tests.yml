@@ -78,7 +78,7 @@ jobs:
   # unit cannot see.
   sandbox:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60 # about 30 in practice: six environments built inside units
     env:
       UV_PROJECT_ENVIRONMENT: /srv/pyq/tools/venv
       UV_PYTHON_INSTALL_DIR: /srv/pyq/tools/python
