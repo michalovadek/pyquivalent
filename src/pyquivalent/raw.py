@@ -187,18 +187,16 @@ def launch_json(launch: Launch) -> dict:
     return {
         "language": launch.language,
         "executable": str(launch.executable),
-        "prefix": list(launch.prefix),
         "env_set": {k: v for k, v in launch.env.items() if base.get(k) != v},
         "env_unset": sorted(k for k in base if k not in launch.env),
     }
 
 
-def launch_from(j: Mapping[str, Any], prefix: tuple[str, ...] | None = None) -> Launch:
-    """The launch stored by ``launch_json``, on this process's environment. ``prefix``
-    (for example ``("sudo", "-u", "pyq-a", "--")``) replaces the stored one if given."""
+def launch_from(j: Mapping[str, Any]) -> Launch:
+    """The launch stored by ``launch_json``, on this process's environment (a ``prefix``
+    stored by pyquivalent before 0.2 is ignored)."""
     env = dict(os.environ)
     for key in j["env_unset"]:
         env.pop(key, None)
     env.update(j["env_set"])
-    pre = tuple(j["prefix"]) if prefix is None else tuple(prefix)
-    return Launch(j["language"], Path(j["executable"]), env, Path.cwd(), pre)
+    return Launch(j["language"], Path(j["executable"]), env, Path.cwd())

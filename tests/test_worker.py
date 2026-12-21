@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -15,6 +16,7 @@ from pyquivalent import worker as worker_mod
 from pyquivalent.frame import write_frame
 from pyquivalent.generators import generate
 from pyquivalent.safetail import safe_tail
+from pyquivalent.sandbox import Sandbox
 from pyquivalent.worker import (
     Launch,
     Worker,
@@ -212,7 +214,7 @@ def test_seed_validated(work) -> None:
 
 
 def test_describe_failure(work) -> None:
-    bad = Launch("python", Path(sys.executable), os.environ.copy(), work, prefix=("false",))
+    bad = Launch("python", Path(shutil.which("false") or "/bin/false"), os.environ.copy(), work)
     if sys.platform == "win32":
         bad = Launch("python", work / "nonexistent.exe", os.environ.copy(), work)
         with pytest.raises(OSError):
@@ -361,31 +363,71 @@ def test_worker_batch_cap_from_the_job(work) -> None:
     assert Worker(_py_launch(work), _job(work, OK), work / "w3").batch_cap is None
 
 
-# --------------------------------------------------------------- launch prefixes (CI: sudo)
+# ------------------------------------------------------------------ the sandbox
 
 
-def test_sudo_prefix_passes_the_side_environment(work) -> None:
-    from pyquivalent.worker import _command
+class Recording(Sandbox):
+    """Runs side processes plainly and records what the engine asked of the sandbox."""
 
-    env = dict(os.environ, OMP_NUM_THREADS="4", PYTHONUTF8="1", VIRTUAL_ENV="/venv",
-               R_LIBS_USER="/lib", NUMBA_CACHE_DIR="/nc", GITHUB_TOKEN="secret",
-               PATH="/venv/bin:/usr/bin")  # fmt: skip
-    prefix = ("sudo", "-n", "-u", "pyq-a", "--")
-    launch = Launch("python", Path("/venv/bin/python"), env, work, prefix)
-    cmd = _command(launch, "run", "job.json")
-    assert cmd[:6] == ["sudo", "-n", "-u", "pyq-a", "--", "env"]
-    exe = cmd.index(str(Path("/venv/bin/python")))
-    assigned = dict(a.split("=", 1) for a in cmd[6:exe])
-    assert cmd[exe + 2 :] == ["run", "job.json"]
-    # sudo resets the environment: the side's settings travel on the command line ...
-    assert assigned["OMP_NUM_THREADS"] == "4" and assigned["PYTHONUTF8"] == "1"
-    assert assigned["VIRTUAL_ENV"] == "/venv" and assigned["R_LIBS_USER"] == "/lib"
-    assert assigned["NUMBA_CACHE_DIR"] == "/nc" and assigned["PATH"] == "/venv/bin:/usr/bin"
-    # ... and nothing else of the runner's environment does
-    assert "GITHUB_TOKEN" not in assigned and "secret" not in " ".join(cmd)
-    # without sudo the environment is passed to the process as usual
-    plain = Launch("python", Path("/venv/bin/python"), env, work, ("nice",))
-    assert _command(plain, "run", "job.json")[:2] == ["nice", str(Path("/venv/bin/python"))]
+    def __init__(self, isolated: bool = False) -> None:
+        super().__init__()
+        self.isolated = isolated
+        self.commands: list[dict] = []
+        self.stopped: list[str] = []
+
+    def command(self, side, argv, env, *, unit, cwd, writable=(), network=False,
+                runtime_max_s=None):  # fmt: skip
+        self.commands.append(
+            {"side": side, "argv": list(argv), "unit": unit, "cwd": cwd,
+             "writable": list(writable), "network": network, "runtime_max_s": runtime_max_s}
+        )  # fmt: skip
+        return super().command(side, argv, env, unit=unit, cwd=cwd)
+
+    def stop(self, unit: str) -> None:
+        self.stopped.append(unit)
+
+
+def test_worker_starts_through_the_sandbox(workers, work) -> None:
+    sb = Recording()
+    out = work / "out"
+    out.mkdir()
+    w = Worker(
+        _py_launch(work),
+        _job(work, OK),
+        work / "w",
+        out_dir=out,
+        sandbox=sb,
+        side="b",
+        unit="pyq-b-1",
+        side_writable=[work / "home"],
+        runtime_max_s=50,
+    )
+    workers.append(w)
+    w.start(60)
+    w.stop()
+    [c] = sb.commands
+    assert c["side"] == "b" and c["unit"] == "pyq-b-1" and c["cwd"] == out
+    assert c["writable"] == [out, work / "home"] and c["network"] is False
+    assert c["runtime_max_s"] == 50
+    assert c["argv"][-2:] == ["run", str(work / "w" / "job.json")]
+    assert w.lifetime_s > 0
+
+
+def test_kill_tree_stops_the_unit(workers, work) -> None:
+    sb = Recording(isolated=True)
+    w = Worker(_py_launch(work), _job(work, OK), work / "w", sandbox=sb, unit="pyq-a-7")
+    workers.append(w)
+    w.start(60)
+    w.kill_tree()
+    assert "pyq-a-7" in sb.stopped
+
+
+def test_describe_runs_through_the_sandbox(work) -> None:
+    sb = Recording()
+    desc = describe(_py_launch(work), work / "describe.json", sandbox=sb, side="a", unit="d-1")
+    assert desc["lang_version"]
+    [c] = sb.commands
+    assert c["unit"] == "d-1" and c["network"] is False
 
 
 @pytest.mark.parametrize(

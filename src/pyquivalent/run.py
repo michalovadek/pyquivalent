@@ -230,7 +230,7 @@ def run_submission(
                 f"gives {level!r}: give every stage the same side users"
             )
     if "execute" in stages:
-        execute_stage(out_dir, limits=limits, speed=speed, launch_prefix=launch_prefix)
+        execute_stage(out_dir, limits=limits, speed=speed)
     if "compare" in stages:
         return compare_stage(out_dir)
     return raw

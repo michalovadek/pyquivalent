@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import itertools
 import json
 import math
 import os
@@ -27,21 +28,23 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, NoReturn, cast
 
-from pyquivalent.config import BATCH_COPY_BYTES, SIDE_ENV_VARS
+from pyquivalent.config import BATCH_COPY_BYTES
 from pyquivalent.frame import r_literal
 from pyquivalent.harness import harness_path
 from pyquivalent.safetail import MARK, safe_tail
+from pyquivalent.sandbox import Sandbox
 
 PREFIX = "@@PYQ@@ "
 LOG_CAP = 1_000_000
 STDERR_TAIL = 4096  # characters of stderr kept for crash messages (see _keep_stderr)
 MAX_SEED = 2**31 - 1
 _EOF = object()
+_UNITS = itertools.count(1)  # unit names for workers given none
 
 
 @dataclass(frozen=True)
@@ -50,7 +53,6 @@ class Launch:
     executable: Path  # python in the venv, or Rscript
     env: Mapping[str, str]  # full environment for the child
     cwd: Path
-    prefix: tuple[str, ...] = ()  # e.g. ("sudo", "-n", "-u", "pyq-a", "--"); used on CI
 
 
 @dataclass(frozen=True)
@@ -163,13 +165,15 @@ def parse_event_line(line: str) -> dict | None:
     return obj if isinstance(obj, dict) else None
 
 
-def _spawn(cmd: list[str], launch: Launch, stdin: int) -> subprocess.Popen[bytes]:
+def _spawn(
+    cmd: list[str], env: Mapping[str, str], cwd: Path | None, stdin: int
+) -> subprocess.Popen[bytes]:
     common: dict[str, Any] = {
         "stdin": stdin,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
-        "env": dict(launch.env),
-        "cwd": str(launch.cwd),
+        "env": dict(env),
+        "cwd": None if cwd is None else str(cwd),
     }
     if sys.platform == "win32":
         flags = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -286,19 +290,9 @@ def _check_seed(job: Mapping) -> None:
         raise ValueError(f"seed must be an integer in [0, {MAX_SEED}], got {seed!r}")
 
 
-def _is_sudo(prefix: tuple[str, ...]) -> bool:
-    return bool(prefix) and Path(prefix[0]).name.lower() in ("sudo", "sudo.exe")
-
-
 def _command(launch: Launch, *args: str) -> list[str]:
-    """The harness command. Under a sudo prefix, which resets the environment, the side's
-    own variables (``SIDE_ENV_VARS``) are set explicitly: ``sudo ... -- env K=V ... exe``."""
-    harness = harness_path(launch.language)
-    passed: list[str] = []
-    if _is_sudo(launch.prefix):
-        env = launch.env
-        passed = ["env", *(f"{k}={env[k]}" for k in SIDE_ENV_VARS if k in env)]
-    return [*launch.prefix, *passed, str(launch.executable), str(harness), *args]
+    """The harness command, before a sandbox wraps it."""
+    return [str(launch.executable), str(harness_path(launch.language)), *args]
 
 
 @dataclass
@@ -338,7 +332,9 @@ def _lines(stream: Any):
 class Worker:
     """One harness process. ``workdir`` receives the code and job files before the process
     starts; ``out_dir`` (default ``workdir``) is where it writes and runs; ``log_path``
-    (default ``workdir/worker.log``) is the log of everything it printed."""
+    (default ``workdir/worker.log``) is the log of everything it printed. ``sandbox``
+    starts the process as ``unit`` of ``side``, which may write ``out_dir`` and
+    ``side_writable``, has no network and is stopped after ``runtime_max_s``."""
 
     def __init__(
         self,
@@ -348,6 +344,11 @@ class Worker:
         *,
         out_dir: Path | None = None,
         log_path: Path | None = None,
+        sandbox: Sandbox | None = None,
+        side: str = "a",
+        unit: str = "",
+        side_writable: Sequence[Path] = (),
+        runtime_max_s: float | None = None,
     ) -> None:
         _check_seed(job)
         self.launch = launch
@@ -358,6 +359,13 @@ class Worker:
         self.out_dir = Path(out_dir) if out_dir is not None else self.workdir
         self.log_path = Path(log_path) if log_path is not None else self.workdir / "worker.log"
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.sandbox = sandbox if sandbox is not None else Sandbox()
+        self.side = side
+        self.unit = unit or f"pyq-{side}-{os.getpid()}-{next(_UNITS)}"
+        self.side_writable = tuple(side_writable)
+        self.runtime_max_s = runtime_max_s
+        self._spawned_at: float | None = None
+        self.lifetime_s = 0.0  # spawn to close
         py = launch.language == "python"
         code_file = self.workdir / ("code.py" if py else "code.R")
         code_file.write_text(job["code"], encoding="utf-8", newline="\n")
@@ -508,9 +516,18 @@ class Worker:
         self._log = _Log(self.log_path)
         t0 = time.perf_counter_ns()
         try:
-            proc = _spawn(
-                _command(self.launch, "run", str(self._job_file)), self.launch, subprocess.PIPE
+            cmd, env, cwd = self.sandbox.command(
+                self.side,
+                _command(self.launch, "run", str(self._job_file)),
+                self.launch.env,
+                unit=self.unit,
+                cwd=self.out_dir,
+                writable=[self.out_dir, *self.side_writable],
+                network=False,
+                runtime_max_s=self.runtime_max_s,
             )
+            self._spawned_at = time.monotonic()
+            proc = _spawn(cmd, env, cwd, subprocess.PIPE)
             self._proc = proc
             self._job = _make_job(proc)
             assert proc.stdout is not None and proc.stderr is not None
@@ -588,6 +605,8 @@ class Worker:
     def kill_tree(self) -> None:
         if self._proc is None:
             return
+        if self.sandbox.isolated:  # the unit's cgroup holds every process it started
+            self.sandbox.stop(self.unit)
         # A terminated job object (Windows) took every process in it, descendants included.
         # Otherwise kill by PID, but only while the process lives: on POSIX a reaped group
         # leader means nothing is left to signal, and on Windows taskkill /T cannot find the
@@ -603,6 +622,8 @@ class Worker:
 
     def _close(self) -> None:
         self.kill_tree()
+        if self._spawned_at is not None and not self.lifetime_s:
+            self.lifetime_s = time.monotonic() - self._spawned_at
         for t in self._threads:
             t.join(timeout=2)
         proc = self._proc
@@ -623,13 +644,36 @@ class Worker:
             self._log.close()
 
 
-def describe(launch: Launch, out: Path, timeout_s: float = 120) -> dict:
-    """Run the harness's ``describe`` command and return the parsed JSON."""
+def describe(
+    launch: Launch,
+    out: Path,
+    timeout_s: float = 120,
+    *,
+    sandbox: Sandbox | None = None,
+    side: str = "a",
+    unit: str = "",
+    network: bool = False,
+) -> dict:
+    """Run the harness's ``describe`` command (through ``sandbox``, as ``unit`` of
+    ``side``, writing only ``out``'s directory) and return the parsed JSON."""
     out = Path(out)
-    proc = _spawn(_command(launch, "describe", str(out)), launch, subprocess.DEVNULL)
+    sb = sandbox if sandbox is not None else Sandbox()
+    unit = unit or f"pyq-{side}-{os.getpid()}-{next(_UNITS)}"
+    cmd, env, cwd = sb.command(
+        side,
+        _command(launch, "describe", str(out)),
+        launch.env,
+        unit=unit,
+        cwd=launch.cwd,
+        writable=[out.parent],
+        network=network,
+    )
+    proc = _spawn(cmd, env, cwd, subprocess.DEVNULL)
     try:
         _, err = proc.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
+        if sb.isolated:
+            sb.stop(unit)
         _kill_tree_pid(proc.pid)
         proc.kill()
         with contextlib.suppress(subprocess.TimeoutExpired):
@@ -638,4 +682,6 @@ def describe(launch: Launch, out: Path, timeout_s: float = 120) -> dict:
     tail = safe_tail(err.decode("utf-8", "replace"), STDERR_TAIL)
     if proc.returncode != 0:
         raise WorkerCrashed(f"describe failed (exit {proc.returncode})\n{tail}", tail)
-    return json.loads(out.read_text(encoding="utf-8"))
+    from pyquivalent.raw import read_side_text  # raw imports this module
+
+    return json.loads(read_side_text(out))

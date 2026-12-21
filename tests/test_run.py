@@ -91,6 +91,20 @@ def test_process_outputs_live_under_out(py_run) -> None:
     assert not (out / "raw" / "s1000" / "a" / "p0" / "work").exists()
 
 
+PLANT = "import os\nos.path.lexists('planted') or os.symlink(os.devnull, 'planted')\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks: POSIX")
+def test_links_planted_in_out_are_removed_before_the_record(tmp_path: Path) -> None:
+    sub = submission(py_side(PLANT + LSTSQ), py_side(LSTSQ))
+    out = tmp_path / "out"
+    rec = load_record(run_submission(sub, out, limits=LIMITS, speed=FAST))
+    assert not [p for p in (out / "raw").rglob("*") if p.is_symlink()]
+    a = rec["sizes"][0]["sides"]["a"]
+    assert "pyquivalent removed 1 links or special files from the output" in a["warnings"]
+    assert rec["sizes"][0]["sides"]["b"]["warnings"] == []
+
+
 def test_extract_and_warnings_reach_the_record_and_summary(tmp_path: Path) -> None:
     sub = submission(py_side(LSTSQ_WARNS), py_side(LSTSQ_SLOW_EXTRACT))
     rec = load_record(run_submission(sub, tmp_path / "out", limits=LIMITS, speed=FAST))

@@ -568,7 +568,7 @@ def test_unmanaged_python_env(tmp_path):
     if "pyquivalent" in pk and pk["pyquivalent"]["source"] != "pypi":
         assert pk["pyquivalent"]["source"] == "local" and pk["pyquivalent"]["basename"]
     launch = env.launch
-    assert launch.executable == Path(sys.executable) and launch.prefix == ()
+    assert launch.executable == Path(sys.executable)
     assert launch.env["OMP_NUM_THREADS"] == "2" and launch.env["PYTHONUTF8"] == "1"
     assert launch.env["PATH"] == os.environ["PATH"]  # a full copy of the environment
     assert not (tmp_path / "cache").exists()  # nothing installed

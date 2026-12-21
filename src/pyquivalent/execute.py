@@ -22,7 +22,14 @@ cut to 4 KB. Only a side's first process at a size writes its input echo.
 id and the size, so the order in which sides start varies between sizes and runs but is
 reproducible from the record.
 
-**NUMBA_CACHE_DIR** is ``raw/numba-cache/<side>`` during the stage, removed at its end.
+**NUMBA_CACHE_DIR** is ``raw/numba-cache/<side>`` during the stage, removed at its end;
+in a sandbox with side areas it is ``<area>/numba``.
+
+**The sandbox** (``pyquivalent.sandbox``) starts every process as a unit of its side, which
+may write only its own ``out/`` and, in a sandbox with side areas, the side's ``home`` and
+``numba`` directories. Once a size's processes have all ended, the sandbox hands their
+output back to the runner (``reclaim``) and ``raw.drop_links`` removes any link or special
+file a side left there, noted as a warning of that process, before anything is read.
 """
 
 from __future__ import annotations
@@ -43,6 +50,7 @@ from .machine import machine_info
 from .raw import (
     SIDES,
     Scrubber,
+    drop_links,
     launch_from,
     load_submission,
     now,
@@ -51,6 +59,7 @@ from .raw import (
     tail_of,
     write_json,
 )
+from .sandbox import Sandbox
 from .submission import Submission
 from .timing import measure
 from .worker import (
@@ -182,21 +191,29 @@ class _Execution:
         envs: Mapping[str, Mapping],
         limits: Limits,
         speed: SpeedSettings,
-        launch_prefix: Mapping[str, tuple[str, ...]] | None,
+        sandbox: Sandbox,
     ) -> None:
         self.out_dir, self.raw = out_dir, out_dir / "raw"
+        self.sandbox = sandbox
         self.sub, self.limits, self.speed = sub, limits, speed
         self.run_id = str(read_json(self.raw / "run.json")["id"])
         self.install_failed = {s for s in SIDES if envs[s]["status"] != "ok"}
         self.timed_out: set[str] = set()
         self.numba = self.raw / "numba-cache"
         self.launches: dict[str, Launch] = {}
+        self.side_writable: dict[str, list[Path]] = {}
         for s in SIDES:
             if s in self.install_failed:
                 continue
-            launch = launch_from(envs[s]["launch"], (launch_prefix or {}).get(s))
-            cache = self.numba / s
-            cache.mkdir(parents=True, exist_ok=True)
+            launch = launch_from(envs[s]["launch"])
+            area = sandbox.area(s)
+            if area is None:
+                cache = self.numba / s
+                cache.mkdir(parents=True, exist_ok=True)
+                self.side_writable[s] = []
+            else:
+                cache = area / "numba"
+                self.side_writable[s] = [area / "home", cache]
             self.launches[s] = replace(launch, env={**launch.env, "NUMBA_CACHE_DIR": str(cache)})
         self.scrub = Scrubber.for_run(out_dir)
 
@@ -234,7 +251,8 @@ class _Execution:
         st.procs[side].append(proc)
         s = side_of(self.sub, side)
         out = pdir / "out"
-        out.mkdir(parents=True, exist_ok=True)
+        pdir.mkdir(parents=True, exist_ok=True)  # the runner's, before the side gets out/
+        self.sandbox.give(side, out)
         job: dict[str, Any] = {
             "code": s.code,
             "data_dir": str(st.dir / "data"),
@@ -247,8 +265,18 @@ class _Execution:
         if s.language == "python":
             job["frame"] = s.frame or "pandas"
         launch = replace(self.launches[side], cwd=out)
-        log = self.log_path(st, side, pair)
-        return _TrackedWorker(launch, job, pdir / "job", proc, out_dir=out, log_path=log)
+        return _TrackedWorker(
+            launch,
+            job,
+            pdir / "job",
+            proc,
+            out_dir=out,
+            log_path=self.log_path(st, side, pair),
+            sandbox=self.sandbox,
+            side=side,
+            unit=self.sandbox.unit_name(side, self.run_id),
+            side_writable=self.side_writable[side],
+        )
 
     def fail(self, st: _Size, side: str, exc: BaseException) -> None:
         procs = st.procs[side]
@@ -293,11 +321,24 @@ class _Execution:
             other = "b" if side == "a" else "a"
             if not any(p.first for p in st.procs[other]):
                 for p in st.procs[other]:
-                    common.rmtree(p.dir)
+                    self.sandbox.remove(p.dir)
                 st.procs[other] = []
                 self.single(other, st)
             return None
         return record.speed_json(res, scrub=self.scrub)
+
+    def sweep(self, st: _Size) -> None:
+        """After every process of the size has ended: take their output back from the
+        sides and remove what could make a later read follow a link."""
+        if not any(st.procs.values()):
+            return
+        self.sandbox.reclaim(st.dir)
+        for procs in st.procs.values():
+            for p in procs:
+                dropped = drop_links(p.dir / "out")
+                if dropped:
+                    note = f"pyquivalent removed {dropped} links or special files from the output"
+                    p.warnings_capped = merge_warnings(p.warnings, [note]) or p.warnings_capped
 
     # -- one size -----------------------------------------------------------------
 
@@ -332,7 +373,7 @@ class _Execution:
         label = size if size is not None else (mat.frame.nrows if mat else 0)
         st = _Size(self.raw / f"s{label}")
         if st.dir.exists():
-            common.rmtree(st.dir)
+            self.sandbox.remove(st.dir)
         st.dir.mkdir(parents=True)
         for s in SIDES:
             if s in self.install_failed:
@@ -355,6 +396,7 @@ class _Execution:
             speed = self.measure(st, label)
         elif runnable:
             self.single(runnable[0], st)
+        self.sweep(st)
         for s in SIDES:
             st.status.setdefault(s, "ok")
             if st.status[s] == "timeout":
@@ -386,14 +428,15 @@ def execute_stage(
     *,
     limits: Limits,
     speed: SpeedSettings,
-    launch_prefix: Mapping[str, tuple[str, ...]] | None = None,
+    sandbox: Sandbox | None = None,
 ) -> None:
-    """Run every size of the submission in ``out_dir/raw`` (after the install stage)."""
+    """Run every size of the submission in ``out_dir/raw`` (after the install stage), each
+    side process through ``sandbox`` (default: none)."""
     raw = out_dir / "raw"
     sub = load_submission(raw)
     envs = read_json(raw / "envs.json")
     started = now()
-    ex = _Execution(out_dir, sub, envs, limits, speed, launch_prefix)
+    ex = _Execution(out_dir, sub, envs, limits, speed, sandbox or Sandbox())
     names: list[str] = []
     try:
         for size in ex.plan():
