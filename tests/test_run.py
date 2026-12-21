@@ -584,3 +584,23 @@ def test_execute_stage_refuses_another_sandbox(tmp_path: Path) -> None:
     units = SystemdSandbox(root=tmp_path / "srv")
     with pytest.raises(StageError, match=r"'none'.*'systemd'"):
         run_submission(sub, tmp_path / "out", stages=("execute",), sandbox=units)
+
+
+def test_a_new_run_removes_the_old_raw_through_the_sandbox(tmp_path: Path) -> None:
+    """A sandboxed run's raw/ can hold the sides' files: the sandbox removes it, never the
+    runner's rmtree, which could follow a link a side left there."""
+    from pyquivalent.sandbox import Sandbox
+
+    removed: list[Path] = []
+
+    class Recording(Sandbox):
+        def remove(self, path: Path) -> None:
+            removed.append(path)
+            super().remove(path)
+
+    out = tmp_path / "out"
+    (out / "raw").mkdir(parents=True)
+    (out / "raw" / "run.json").write_text("{}", encoding="utf-8")
+    sub = submission(py_side(LSTSQ), py_side(LSTSQ))
+    run_mod._start_run(sub, out, "local", Recording())
+    assert removed == [out / "raw"]

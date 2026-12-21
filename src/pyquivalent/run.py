@@ -38,7 +38,7 @@ from typing import Any
 from . import __version__, record
 from .comparison import compare_stage
 from .config import Limits, SpeedSettings, cache_dir
-from .envs import InfraError, InstallError, asof, build_environment, common
+from .envs import InfraError, InstallError, asof, build_environment
 from .execute import execute_stage
 from .machine import os_name
 from .raw import (
@@ -91,7 +91,7 @@ def _start_run(sub: Submission, out_dir: Path, integrity: str, sandbox: Sandbox)
     if raw.exists():
         if not (raw / "run.json").is_file() and any(raw.iterdir()):
             raise FileExistsError(f"{raw} exists and was not written by pyquivalent")
-        common.rmtree(raw)
+        sandbox.remove(raw)  # as root in a sandbox: the sides may have left links in it
     raw.mkdir(parents=True)
     (out_dir / "record.json").unlink(missing_ok=True)
     started = datetime.now(UTC)
