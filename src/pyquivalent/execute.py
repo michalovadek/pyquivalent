@@ -85,8 +85,8 @@ class _TrackedWorker(Worker):
     """A Worker that notes its start, first saved call and self-consistency in a _Proc,
     so they survive an exception raised inside ``measure``."""
 
-    def __init__(self, launch: Launch, job: Mapping, workdir: Path, proc: _Proc) -> None:
-        super().__init__(launch, job, workdir)
+    def __init__(self, launch: Launch, job: Mapping, workdir: Path, proc: _Proc, **kw: Any) -> None:
+        super().__init__(launch, job, workdir, **kw)
         self.proc = proc
 
     def start(self, timeout_s: float) -> Ready:
@@ -225,15 +225,20 @@ class _Execution:
 
     # -- workers ------------------------------------------------------------------
 
+    def log_path(self, st: _Size, side: str, pair: int) -> Path:
+        return self.raw / "logs" / f"{st.dir.name}-{side}-p{pair}.log"
+
     def worker(self, side: str, pair: int, st: _Size) -> Worker:
         pdir = st.dir / side / f"p{pair}"
         proc = _Proc(pair, pdir)
         st.procs[side].append(proc)
         s = side_of(self.sub, side)
+        out = pdir / "out"
+        out.mkdir(parents=True, exist_ok=True)
         job: dict[str, Any] = {
             "code": s.code,
             "data_dir": str(st.dir / "data"),
-            "echo_dir": str(pdir / "echo"),
+            "echo_dir": str(out / "echo"),
             "write_echo": len(st.procs[side]) == 1,  # the size's input check reads one
             "stochastic": s.stochastic,
             "seed": s.seed,
@@ -241,15 +246,16 @@ class _Execution:
         }
         if s.language == "python":
             job["frame"] = s.frame or "pandas"
-        launch = replace(self.launches[side], cwd=pdir / "work")
-        return _TrackedWorker(launch, job, pdir / "work", proc)
+        launch = replace(self.launches[side], cwd=out)
+        log = self.log_path(st, side, pair)
+        return _TrackedWorker(launch, job, pdir / "job", proc, out_dir=out, log_path=log)
 
     def fail(self, st: _Size, side: str, exc: BaseException) -> None:
         procs = st.procs[side]
         status, error = _classify(exc, procs[-1].phase if procs else "load", self.scrub)
         st.status[side], st.error[side] = status, error
         if procs:
-            st.tail[side] = tail_of(procs[-1].dir / "work" / "worker.log", self.scrub)
+            st.tail[side] = tail_of(self.log_path(st, side, procs[-1].pair), self.scrub)
 
     def single(self, side: str, st: _Size) -> None:
         """One process, one saved first call: the output of a side that runs alone."""
@@ -259,7 +265,7 @@ class _Execution:
         try:
             worker = self.worker(side, 0, st)
             worker.start(timeout)
-            worker.call(1, save=st.procs[side][-1].dir / "first", timeout_s=timeout)
+            worker.call(1, save=st.procs[side][-1].dir / "out" / "first", timeout_s=timeout)
         except Exception as exc:
             failure = exc
         finally:
@@ -297,7 +303,8 @@ class _Execution:
 
     def proc_json(self, p: _Proc) -> dict:
         r, f = p.ready, p.first
-        echo, first = p.dir / "echo", p.dir / "first"
+        out = p.dir / "out"
+        echo, first = out / "echo", out / "first"
         return {
             "pair": p.pair,
             "lang_version": r.lang_version if r else None,
@@ -316,7 +323,7 @@ class _Execution:
             "echo": self.rel(echo) if (echo / "manifest.json").is_file() else None,
             "first": self.rel(first) if f and (first / "outputs.json").is_file() else None,
             "variants": [
-                self.rel(p.dir / v) for v in p.variants if (p.dir / v / "outputs.json").is_file()
+                self.rel(out / v) for v in p.variants if (out / v / "outputs.json").is_file()
             ],
         }
 

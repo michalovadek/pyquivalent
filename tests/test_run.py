@@ -80,6 +80,17 @@ def test_python_vs_python_end_to_end(py_run) -> None:
     assert str(out).replace("\\", "\\\\") not in text
 
 
+def test_process_outputs_live_under_out(py_run) -> None:
+    out, _ = py_run
+    entry = json.loads((out / "raw" / "s1000" / "execute.json").read_text(encoding="utf-8"))
+    proc = entry["sides"]["a"]["processes"][0]
+    assert proc["first"] == "raw/s1000/a/p0/out/first"
+    assert proc["echo"] == "raw/s1000/a/p0/out/echo"
+    assert (out / "raw" / "logs" / "s1000-a-p0.log").is_file()
+    assert (out / "raw" / "s1000" / "a" / "p0" / "job" / "job.json").is_file()
+    assert not (out / "raw" / "s1000" / "a" / "p0" / "work").exists()
+
+
 def test_extract_and_warnings_reach_the_record_and_summary(tmp_path: Path) -> None:
     sub = submission(py_side(LSTSQ_WARNS), py_side(LSTSQ_SLOW_EXTRACT))
     rec = load_record(run_submission(sub, tmp_path / "out", limits=LIMITS, speed=FAST))
@@ -478,7 +489,9 @@ def run(data):
         row = s["extracts"][side]["result"]["rows"][0]
         assert Path(row[2]) == (out / "raw" / "numba-cache" / side).resolve()
     assert not (out / "raw" / "numba-cache").exists()
-    variants = sorted(p.name for p in (out / "raw" / "s1000" / "b" / "p0").glob("variant_*"))
+    variants = sorted(
+        p.name for p in (out / "raw" / "s1000" / "b" / "p0" / "out").glob("variant_*")
+    )
     assert variants == ["variant_1", "variant_2", "variant_3"]
 
 

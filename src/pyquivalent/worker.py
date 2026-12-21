@@ -336,14 +336,28 @@ def _lines(stream: Any):
 
 
 class Worker:
-    def __init__(self, launch: Launch, job: Mapping, workdir: Path) -> None:
+    """One harness process. ``workdir`` receives the code and job files before the process
+    starts; ``out_dir`` (default ``workdir``) is where it writes and runs; ``log_path``
+    (default ``workdir/worker.log``) is the log of everything it printed."""
+
+    def __init__(
+        self,
+        launch: Launch,
+        job: Mapping,
+        workdir: Path,
+        *,
+        out_dir: Path | None = None,
+        log_path: Path | None = None,
+    ) -> None:
         _check_seed(job)
         self.launch = launch
         frame = job.get("frame", "pandas") if launch.language == "python" else None
         self.batch_cap = batch_cap(job.get("data_bytes"), launch.language, frame)
         self.workdir = Path(workdir)
         self.workdir.mkdir(parents=True, exist_ok=True)
-        self.log_path = self.workdir / "worker.log"
+        self.out_dir = Path(out_dir) if out_dir is not None else self.workdir
+        self.log_path = Path(log_path) if log_path is not None else self.workdir / "worker.log"
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
         py = launch.language == "python"
         code_file = self.workdir / ("code.py" if py else "code.R")
         code_file.write_text(job["code"], encoding="utf-8", newline="\n")

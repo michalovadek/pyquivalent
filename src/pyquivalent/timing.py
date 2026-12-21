@@ -322,7 +322,7 @@ class _Measurement:
         return res, elapsed
 
     def first_call(self, p: int, side: Side, ps: _PairSide) -> None:
-        save = self.outdir / side / f"p{p}" / "first"
+        save = self.outdir / side / f"p{p}" / "out" / "first"  # raw's process layout
         res, elapsed = self.call(side, ps, 1, save, self.side_budget_s)
         ps.first_ns, ps.first_s = res.wall_ns, elapsed
         if res.wall_ns / 1e9 > self.budget_s * REDUCE_FRACTION and not self.reduced:

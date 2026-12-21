@@ -10,10 +10,13 @@ separate machines. The layout of a run's ``out_dir``::
       install-<side>.log   installer output
       execute.json         machine, start and finish, limits, speed settings, size dirs
       numba-cache/<side>/  NUMBA_CACHE_DIR, during execution only
+      logs/                one log per process: s<size>-<side>-p<pair>.log
       s<size>/
         execute.json       data info, statuses, errors, timings, speed, output paths
         data/              the input data; certified/ for a certified dataset
-        <side>/p<pair>/    one process: echo/, first/, variant_<i>/, work/ (log, job)
+        <side>/p<pair>/    one process: job/ (its code and job file, written before it
+                           starts) and out/ (echo/, first/, variant_<i>/: the only place
+                           it writes, and its working directory)
     record.json
     envs/<hash>.json
 
@@ -21,6 +24,10 @@ Paths in the stage files are relative to ``out_dir``, with POSIX separators. Err
 messages, log tails and stop errors pass through a ``Scrubber``, which hides local paths
 (see there), before they are cut to length. A launch is stored as its difference from
 the installing process's environment, never as a full copy (which could hold secrets).
+
+**What a side wrote** is read only after its process has ended, and never through a link
+it could have planted: ``drop_links`` removes links and special files from a process's
+output first, and ``read_side_text`` refuses to open anything but a regular file.
 """
 
 from __future__ import annotations
@@ -28,6 +35,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -56,6 +64,36 @@ def write_json(path: Path, obj: Any) -> None:
 
 def read_json(path: Path) -> Any:
     return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def drop_links(path: Path) -> int:
+    """Remove every symbolic link, FIFO, socket and device under ``path`` without following
+    any link; return how many. A missing ``path`` gives 0."""
+    if not path.is_dir() or path.is_symlink():
+        return 0
+    dropped = 0
+    for top, dirs, files in os.walk(path, followlinks=False):
+        for name in [*dirs, *files]:
+            entry = Path(top) / name
+            mode = entry.lstat().st_mode
+            if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+                continue
+            entry.unlink()
+            dropped += 1
+        dirs[:] = [d for d in dirs if (Path(top) / d).is_dir()]  # the links are gone
+    return dropped
+
+
+def read_side_text(path: Path) -> str:
+    """The UTF-8 text of a regular file a side wrote; a link (where the platform can refuse
+    to follow one), a FIFO or anything else raises ``OSError``."""
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)  # a FIFO: no wait
+    fd = os.open(path, flags)
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        return fh.read().decode("utf-8")
 
 
 def tail_of(path: Path, scrub: Callable[[str], str | None] | None = None) -> str | None:

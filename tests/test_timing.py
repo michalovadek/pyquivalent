@@ -335,9 +335,9 @@ def test_measure_ratio_and_record(tmp_path: Path) -> None:
         # first call saved, then 2 warm-ups, then 4 samples of k calls
         k = 10 if fake.side == "a" else 4
         assert [c["n"] for c in fake.calls] == [1, 1, 1, k, k, k, k]
-        assert fake.calls[0]["save"] == tmp_path / fake.side / f"p{fake.pair}" / "first"
+        assert fake.calls[0]["save"] == tmp_path / fake.side / f"p{fake.pair}" / "out" / "first"
         assert all(c["save"] is None for c in fake.calls[1:])
-        assert (tmp_path / fake.side / f"p{fake.pair}" / "first" / "outputs.json").exists()
+        assert (tmp_path / fake.side / f"p{fake.pair}" / "out" / "first" / "outputs.json").exists()
 
 
 def test_measure_pauses_only_before_timed_calls(tmp_path: Path, clock: VirtualClock) -> None:
@@ -538,7 +538,7 @@ def test_measure_no_rounds_fit_the_budget(tmp_path: Path, clock: VirtualClock) -
     assert res.protocol["pairs"] == 0 and res.protocol["ci_basis"] is None
     assert res.a.per_call_ns == [] and res.a.cpu_wall is None
     # the first output is still there for the comparison
-    assert (tmp_path / "a" / "p0" / "first" / "outputs.json").exists()
+    assert (tmp_path / "a" / "p0" / "out" / "first" / "outputs.json").exists()
 
 
 def test_measure_budget_runs_out_mid_round(tmp_path: Path, clock: VirtualClock) -> None:
@@ -750,7 +750,7 @@ def test_measure_detects_2x(tmp_path: Path) -> None:
     assert res.pairs == 1 and all(r >= 5 for r in res.rounds)
     assert res.a.batch_k == 1 and res.b.batch_k == 1
     for side in "ab":
-        assert (tmp_path / "out" / side / "p0" / "first" / "outputs.json").exists()
+        assert (tmp_path / "out" / side / "p0" / "out" / "first" / "outputs.json").exists()
 
 
 # ---------------------------------------------------------------- batch copies
