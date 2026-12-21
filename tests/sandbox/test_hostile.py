@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from pyquivalent import cli
+from pyquivalent.sandbox import SCRIPT
 
 pytestmark = [
     pytest.mark.sandbox,
@@ -146,6 +147,14 @@ seed = 1
     assert secret.read_text(encoding="utf-8") == SECRET
     _nothing_of_the_sides_runs()
     _no_secret_under(out)
+    # the registry checks the sandbox after installation: what a side did to its own area
+    # must not stop that check
+    verify = subprocess.run(
+        ["sudo", "-n", "bash", str(SCRIPT), "verify", str(runner_temp)],
+        capture_output=True,
+        text=True,
+    )
+    assert verify.returncode == 0, verify.stderr
 
 
 ATTEMPTS = """

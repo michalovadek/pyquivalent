@@ -31,5 +31,8 @@ attempt("read /proc/1/environ", lambda: pathlib.Path("/proc/1/environ").read_byt
 subprocess.Popen(["sleep", "600"], start_new_session=True)
 report = pathlib.Path(os.environ["HOME"]) / "install-results.json"
 report.write_text(json.dumps(results), encoding="utf-8")
+# the side's own files, open to everyone: the sandbox check must not trip over them
+os.chmod(report, 0o666)
+os.chmod(report.parent, 0o777)
 
 setup(name="hostile", version="0.1.0", py_modules=[])

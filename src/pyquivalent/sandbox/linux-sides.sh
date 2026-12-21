@@ -181,13 +181,17 @@ verify() {
   fi
   [ "$(sysctl -n fs.protected_hardlinks)" = 1 ] || die "fs.protected_hardlinks is not 1"
   [ "$(sysctl -n fs.protected_symlinks)" = 1 ] || die "fs.protected_symlinks is not 1"
-  # Nothing under the root may be writable by group or others, or carry an ACL. Symbolic
-  # links are skipped: their own mode is always 0777 and never used. So are uv's lock
-  # files, which uv makes writable by everyone on purpose: empty, and never read.
-  loose="$(find "$ROOT" ! -type l ! \( -type f -name .lock -empty \) -perm /022 -print)"
+  # Nothing under the root may be writable by group or others, or carry an ACL, except in
+  # the side areas: a side owns its area and may set its own modes there, while units can
+  # write only the paths the engine names (ProtectSystem=strict), so another side cannot
+  # use them. Symbolic links are skipped: their own mode is always 0777 and never used. So
+  # are uv's lock files, which uv makes writable by everyone on purpose: empty, never read.
+  loose="$(find "$ROOT" -path "$ROOT/side" -prune -o ! -type l \
+    ! \( -type f -name .lock -empty \) -perm /022 -print)"
   [ -z "$loose" ] || die "writable by group or others: ${loose//$'\n'/ }"
   if command -v getfacl >/dev/null; then
-    loose="$(getfacl -R -P -s -p "$ROOT" 2>/dev/null | sed -n 's/^# file: //p' || true)"
+    loose="$(getfacl -R -P -s -p "$ROOT" 2>/dev/null | sed -n 's/^# file: //p' |
+      grep -v -e "^$ROOT/side/" || true)"
     [ -z "$loose" ] || die "ACLs under $ROOT: ${loose//$'\n'/ }"
   fi
   command -v curl >/dev/null || die "curl is missing, so the network block cannot be checked"

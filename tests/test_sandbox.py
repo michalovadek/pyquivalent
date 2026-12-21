@@ -137,7 +137,8 @@ def test_sandbox_script_tripwires() -> None:
     """``verify`` is the real guard on a machine; these catch an edit that would weaken it."""
     text = SCRIPT.read_text(encoding="utf-8")
     assert "-m 2750" in text and "2770" not in text  # the sides cannot write the work root
-    # nothing group- or other-writable but uv's empty lock files
-    assert 'find "$ROOT" ! -type l ! \\( -type f -name .lock -empty \\) -perm /022 -print' in text
+    # nothing group- or other-writable outside the side areas but uv's empty lock files
+    assert 'find "$ROOT" -path "$ROOT/side" -prune -o ! -type l' in text
+    assert "! \\( -type f -name .lock -empty \\) -perm /022 -print)" in text
     assert "fs.protected_hardlinks" in text and "fs.protected_symlinks" in text
     assert "getent hosts pypi.org" in text  # no name lookups from a unit
