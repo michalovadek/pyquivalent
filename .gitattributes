@@ -1,2 +1,5 @@
 # Store text with LF endings, whatever the committer's line-ending settings.
 * text=auto
+# Shell scripts and workflows run on Linux: LF in the working tree too.
+*.sh text eol=lf
+*.yml text eol=lf

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from pyquivalent.sandbox import Sandbox, SystemdSandbox, sandbox_named
+from pyquivalent import cli
+from pyquivalent.sandbox import SCRIPT, Sandbox, SystemdSandbox, sandbox_named
 
 OUT = Path("/srv/pyq/out/raw/s1000/a/p0/out")
 
@@ -96,3 +99,44 @@ def test_systemd_areas_and_tools_live_under_the_root() -> None:
     plain = Sandbox()
     assert not plain.isolated and plain.name == "none"
     assert plain.area("a") is None and plain.handoff() is None and plain.uv() is None
+
+
+# ------------------------------------------------------------------ the setup script
+
+
+def test_sandbox_script_ships_with_the_package() -> None:
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert text.startswith("#!/usr/bin/env bash\n") and "\r" not in text
+    for command in ("setup", "verify", "stop", "teardown"):
+        assert f"\n  {command}) " in text, command
+
+
+def test_cli_prints_the_sandbox_script(capsys) -> None:
+    assert cli.main(["sandbox-script"]) == 0
+    assert capsys.readouterr().out == f"{SCRIPT}\n"
+
+
+def test_sandbox_script_checks_units_like_the_engines() -> None:
+    """verify checks the sandbox from inside units with the properties the engine gives a
+    unit that executes code; a property the engine adds must be checked there too."""
+    home = Path("/srv/pyq/side/a/home")
+    argv, _, _ = SystemdSandbox().command("a", ["true"], {}, unit="u", cwd=home, writable=[home])
+    text = SCRIPT.read_text(encoding="utf-8")
+    for i, arg in enumerate(argv):
+        if arg == "-p":
+            name = argv[i + 1].split("=", 1)[0]
+            assert f"-p {name}=" in text, name
+
+
+@pytest.mark.skipif(shutil.which("shellcheck") is None, reason="shellcheck is not installed")
+def test_sandbox_script_passes_shellcheck() -> None:
+    subprocess.run(["shellcheck", "--severity=style", str(SCRIPT)], check=True)
+
+
+def test_sandbox_script_tripwires() -> None:
+    """``verify`` is the real guard on a machine; these catch an edit that would weaken it."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert "-m 2750" in text and "2770" not in text  # the sides cannot write the work root
+    assert 'find "$ROOT" ! -type l -perm /022 -print' in text  # nothing group/other-writable
+    assert "fs.protected_hardlinks" in text and "fs.protected_symlinks" in text
+    assert "getent hosts pypi.org" in text  # no name lookups from a unit

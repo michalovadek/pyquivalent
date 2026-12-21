@@ -13,6 +13,8 @@
 - ``pyquivalent --version`` prints the engine's version.
 - ``pyquivalent validate <file>`` prints the normalised submission, or its problems.
 - ``pyquivalent compare <out_dir>`` reruns only the compare stage on ``out_dir/raw``.
+- ``pyquivalent sandbox-script`` prints the path of the Linux sandbox's setup script
+  (``sudo bash "$(pyquivalent sandbox-script)" setup``; see ``pyquivalent.sandbox``).
 - ``pyquivalent data <generator> [--param k=v] --size N --seed S --out DIR`` writes
   generated data as a pyq-frame. Dotted keys set nested recipe values
   (``outcome.model=logit``), and values are read as JSON where they parse.
@@ -41,7 +43,7 @@ from .frame import FrameError, fingerprint, write_frame
 from .generators import GENERATORS, RecipeError, generate
 from .record import INTEGRITY_LEVELS
 from .run import STAGES, StageError, derive_integrity, run_submission
-from .sandbox import sandbox_named
+from .sandbox import SCRIPT, sandbox_named
 from .submission import SubmissionError, load_submission
 from .summary import format_summary
 
@@ -144,6 +146,7 @@ def _parser() -> argparse.ArgumentParser:
     val.add_argument("file", type=Path)
     cmp = sub.add_parser("compare", help="rerun the compare stage on an output directory")
     cmp.add_argument("out_dir", type=Path)
+    sub.add_parser("sandbox-script", help="print the path of the Linux sandbox's setup script")
     data = sub.add_parser("data", help="write generated data as a pyq-frame")
     data.add_argument("generator", choices=sorted(GENERATORS))
     data.add_argument("--param", type=_param, action="append", default=[], metavar="K=V")
@@ -260,7 +263,13 @@ def _data(args: argparse.Namespace) -> int:
     return 0
 
 
+def _sandbox_script(args: argparse.Namespace) -> int:
+    _print(str(SCRIPT))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    handlers = {"run": _run, "validate": _validate, "compare": _compare, "data": _data}
+    handlers = {"run": _run, "validate": _validate, "compare": _compare, "data": _data,
+                "sandbox-script": _sandbox_script}  # fmt: skip
     return handlers[args.command](args)
