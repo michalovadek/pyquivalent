@@ -46,4 +46,5 @@ markers = [
     "r: needs Rscript",
     "network: needs internet access",
     "slow: long-running (tens of seconds), e.g. real speed measurements",
+    "sandbox: hostile submissions against the Linux sandbox (CI: PYQ_SANDBOX_TEST=1)",
 ]

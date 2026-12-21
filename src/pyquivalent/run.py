@@ -191,6 +191,10 @@ def run_submission(
         raise ValueError(f"unknown stages {unknown}; choose from {', '.join(STAGES)}")
     sandbox = sandbox if sandbox is not None else Sandbox()
     level = derive_integrity(integrity, sandbox)
+    if sandbox.isolated:
+        # The sides share a group with the work directory (to read it): nothing the runner
+        # writes may be writable by that group, whatever umask the caller left.
+        os.umask(0o022)
     out_dir = Path(out_dir).resolve()
     raw = out_dir / "raw"
     if "install" in stages:

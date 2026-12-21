@@ -71,11 +71,59 @@ jobs:
           echo "::error title=pytest summary::$(sed -n '/short test summary info/,$p' pytest.log | clean)"
           echo "::error title=pytest output, last 60 lines::$(tail -n 60 pytest.log | clean)"
 
+  # The Linux sandbox (--sandbox systemd) on a real runner: the side users are set up, the
+  # sandbox is checked from inside units of each side, then hostile submissions try what it
+  # must prevent (tests/sandbox). Everything the sides read lives under /srv/pyq: the tool
+  # environment is installed there, not editable, so the harness is outside /home, which a
+  # unit cannot see.
+  sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      UV_PROJECT_ENVIRONMENT: /srv/pyq/tools/venv
+      UV_PYTHON_INSTALL_DIR: /srv/pyq/tools/python
+      PYQ_CACHE: /srv/pyq/cache
+      PYQ_OUT: /srv/pyq/out
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
+        with:
+          r-version: release
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Set up the side users and /srv/pyq
+        run: sudo bash src/pyquivalent/sandbox/linux-sides.sh setup "$(command -v uv)"
+      - name: Install the tool environment under /srv/pyq
+        run: |
+          umask 0022
+          uv sync --locked --no-editable
+      - name: Check the sandbox from inside units of each side
+        run: sudo bash src/pyquivalent/sandbox/linux-sides.sh verify "$RUNNER_TEMP"
+      - name: Hostile submissions
+        run: |
+          umask 0022
+          PYQ_SANDBOX_TEST=1 uv run --locked --no-editable pytest -q -rfEs -m sandbox tests/sandbox 2>&1 | tee pytest.log
+          exit "${PIPESTATUS[0]}"
+      - if: failure()
+        run: |
+          clean() { perl -pe 's/\e\[[0-9;]*[A-Za-z]//g; s/\r$//; s/%/%25/g' | awk 'BEGIN { ORS = "%0A" } { print }'; }
+          echo "::error title=pytest summary::$(sed -n '/short test summary info/,$p' pytest.log | clean)"
+          echo "::error title=pytest output, last 60 lines::$(tail -n 60 pytest.log | clean)"
+      - name: Stop the sides
+        if: always()
+        run: sudo bash src/pyquivalent/sandbox/linux-sides.sh stop
+
   # A version tag (v0.1.0) whose tests all pass becomes a GitHub release, with the tag's
   # message as its notes.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [lint, test]
+    needs: [lint, test, sandbox]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
