@@ -303,6 +303,7 @@ def test_size_outcomes() -> None:
 def test_not_run_reason_is_validated() -> None:
     assert not_run_reason("not_run", "timed_out_at_smaller_size") == "timed_out_at_smaller_size"
     assert not_run_reason("not_run", "data_error") == "data_error"
+    assert not_run_reason("not_run", "side_time_used") == "side_time_used"
     assert not_run_reason("ok", None) is None
     for status, reason in (("not_run", None), ("not_run", "bored"), ("ok", "data_error")):
         with pytest.raises(ValueError):

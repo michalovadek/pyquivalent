@@ -35,7 +35,7 @@ from typing import Any
 
 from . import __version__
 from .comparison import compare_stage
-from .config import SIZE_LADDER, SpeedSettings
+from .config import SIZE_LADDER, Limits, SpeedSettings
 from .envs import InfraError
 from .frame import FrameError, fingerprint, write_frame
 from .generators import GENERATORS, RecipeError, generate
@@ -84,6 +84,16 @@ def _sizes(text: str) -> tuple[int, ...]:
     return sizes
 
 
+def _seconds(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a number of seconds, got {text!r}") from None
+    if not value > 0:
+        raise argparse.ArgumentTypeError(f"expected a positive number of seconds, got {text!r}")
+    return value
+
+
 def _param(text: str) -> tuple[list[str], Any]:
     key, sep, value = text.partition("=")
     if not sep or not key.strip():
@@ -117,6 +127,12 @@ def _parser() -> argparse.ArgumentParser:
         default="none",
         help="start side processes as they are (none) or as systemd units of the users "
         "pyq-a and pyq-b (systemd, Linux)",
+    )
+    run.add_argument(
+        "--side-total",
+        type=_seconds,
+        metavar="SECONDS",
+        help="time each side may run across all sizes (default: no limit)",
     )
     run.add_argument(
         "--stage",
@@ -164,7 +180,13 @@ def _run(args: argparse.Namespace) -> int:
     stages = STAGES if args.stage == "all" else (args.stage,)
     try:
         path = run_submission(
-            sub, out, speed=speed, integrity=integrity, stages=stages, sandbox=sandbox
+            sub,
+            out,
+            limits=Limits(side_total_s=args.side_total),
+            speed=speed,
+            integrity=integrity,
+            stages=stages,
+            sandbox=sandbox,
         )
     except StageError as exc:
         _print(f"pyquivalent: cannot run the {args.stage} stage: {exc}", err=True)

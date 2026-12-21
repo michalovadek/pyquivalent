@@ -82,7 +82,8 @@ as its own OS user, Linux CI; only with a launch prefix per side, see ``run``) o
   were raised than are kept. Outcome ``warned``.
 - ``sizes[].sides.<x>.log_tail`` (the end of the failing process's log, scrubbed of
   local paths) and ``sizes[].sides.<x>.not_run_reason``: one of ``NOT_RUN_REASONS``
-  (``timed_out_at_smaller_size``, ``data_error``) when the status is ``not_run``, else
+  (``timed_out_at_smaller_size``, ``data_error``, ``side_time_used``) when the status is
+  ``not_run``, else
   null (``not_run_reason`` checks this).
 - ``sizes[].sides.<x>.self_agreement.processes``: how many processes gave an output;
   ``.not_comparable``: cells without digits across the self-comparisons (``min_digits``
@@ -157,7 +158,7 @@ STATUSES = (
 )  # fmt: skip
 ERRORED = frozenset({"load_error", "call_error", "crashed"})
 DATA_ERRORS = ("could_not_fetch_source", "input_too_large", "data_invalid")
-NOT_RUN_REASONS = ("timed_out_at_smaller_size", "data_error")
+NOT_RUN_REASONS = ("timed_out_at_smaller_size", "data_error", "side_time_used")
 INTEGRITY_LEVELS = ("local", "isolated-users", "shared-user")
 RUN_KEYS = (
     "id", "started", "finished", "trigger", "idempotency_key", "integrity", "compare_version",

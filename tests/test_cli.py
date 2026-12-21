@@ -227,6 +227,28 @@ def test_cli_sandbox_sets_the_integrity(valid: Path, tmp_path: Path, capsys, mon
         cli.main(["run", str(valid), *out, "--sandbox", "docker"])
 
 
+def test_cli_side_total_reaches_the_limits(valid: Path, tmp_path: Path, monkeypatch) -> None:
+    seen: dict = {}
+
+    def fake_run(sub, out, **kwargs):
+        seen.update(kwargs)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(cli, "run_submission", fake_run)
+    out = ["--out", str(tmp_path / "o")]
+    with pytest.raises(SystemExit):
+        cli.main(["run", str(valid), *out, "--side-total", "900"])
+    assert seen["limits"].side_total_s == 900.0
+    seen.clear()
+    with pytest.raises(SystemExit):
+        cli.main(["run", str(valid), *out])
+    assert seen["limits"].side_total_s is None
+    for bad in ("0", "-5", "x"):
+        with pytest.raises(SystemExit) as exc:
+            cli.main(["run", str(valid), *out, "--side-total", bad])
+        assert exc.value.code == 2
+
+
 def test_cli_compare_reports_a_damaged_raw_directory(tmp_path: Path, capsys, monkeypatch) -> None:
     from pyquivalent.frame import FrameError
 

@@ -12,7 +12,10 @@ statuses, errors, timings and the speed result (see ``raw``).
 first call is made in a fresh process, so its output is still recorded. A side that could
 not run at a size runs nothing there, and the other side then makes its first call alone
 (no speed): a side that failed to install (``install_failed`` at every size), and a side
-that timed out (``not_run`` at every larger size, reason ``timed_out_at_smaller_size``).
+that timed out (``not_run`` at every larger size, reason ``timed_out_at_smaller_size``),
+and, with ``Limits.side_total_s``, a side whose processes have together lived that long
+(``not_run`` at every later size, reason ``side_time_used``); in a sandbox each of its
+units is also stopped once the side's time left, plus a margin, has passed.
 Data that cannot be prepared gives ``not_run`` on both sides (reason ``data_error``) and
 a ``data_error`` of kind ``could_not_fetch_source``, ``input_too_large`` or
 ``data_invalid``. ``InfraError`` propagates. Error texts are scrubbed of local paths, then
@@ -88,6 +91,7 @@ class _Proc:
     variants: list[str] = field(default_factory=list)  # directory names under dir
     warnings: list[str] = field(default_factory=list)  # distinct, in order, MAX_WARNINGS
     warnings_capped: bool = False
+    seconds: float = 0.0  # how long the process lived, spawn to close
 
 
 class _TrackedWorker(Worker):
@@ -114,6 +118,10 @@ class _TrackedWorker(Worker):
         dropped = merge_warnings(p.warnings, res.warnings)
         p.warnings_capped = p.warnings_capped or dropped or res.warnings_capped
         return res
+
+    def _close(self) -> None:
+        super()._close()
+        self.proc.seconds = self.lifetime_s
 
 
 def _classify(
@@ -164,6 +172,9 @@ def _data_error(exc: BaseException) -> dict:
     return {"kind": kind, "message": f"{type(exc).__name__}: {exc}"}
 
 
+UNIT_MARGIN_S = 30  # a unit outlives its side's time left by this much before it is stopped
+
+
 def rng_seed(run_id: str, size: int) -> int:
     """The seed of one size's ``measure`` (start and round order)."""
     digest = hashlib.sha256(f"{run_id}|{size}".encode()).digest()
@@ -199,6 +210,7 @@ class _Execution:
         self.run_id = str(read_json(self.raw / "run.json")["id"])
         self.install_failed = {s for s in SIDES if envs[s]["status"] != "ok"}
         self.timed_out: set[str] = set()
+        self.used: dict[str, float] = dict.fromkeys(SIDES, 0.0)  # seconds, see side_total_s
         self.numba = self.raw / "numba-cache"
         self.launches: dict[str, Launch] = {}
         self.side_writable: dict[str, list[Path]] = {}
@@ -240,6 +252,11 @@ class _Execution:
             return None, {**err, "message": self.scrub.tail(err["message"])}
         return mat, None
 
+    def time_left(self, side: str) -> float | None:
+        """The seconds ``side`` has left of ``side_total_s`` (None: no limit)."""
+        total = self.limits.side_total_s
+        return None if total is None else max(total - self.used[side], 0.0)
+
     # -- workers ------------------------------------------------------------------
 
     def log_path(self, st: _Size, side: str, pair: int) -> Path:
@@ -276,6 +293,7 @@ class _Execution:
             side=side,
             unit=self.sandbox.unit_name(side, self.run_id),
             side_writable=self.side_writable[side],
+            runtime_max_s=None if (left := self.time_left(side)) is None else left + UNIT_MARGIN_S,
         )
 
     def fail(self, st: _Size, side: str, exc: BaseException) -> None:
@@ -378,6 +396,8 @@ class _Execution:
         for s in SIDES:
             if s in self.install_failed:
                 st.status[s] = "install_failed"
+            elif self.time_left(s) == 0.0:
+                st.status[s], st.reason[s] = "not_run", "side_time_used"
             elif s in self.timed_out:
                 st.status[s], st.reason[s] = "not_run", "timed_out_at_smaller_size"
             elif mat is None:
@@ -398,6 +418,7 @@ class _Execution:
             self.single(runnable[0], st)
         self.sweep(st)
         for s in SIDES:
+            self.used[s] += sum(p.seconds for p in st.procs[s])
             st.status.setdefault(s, "ok")
             if st.status[s] == "timeout":
                 self.timed_out.add(s)

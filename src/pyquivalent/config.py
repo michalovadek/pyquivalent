@@ -51,6 +51,7 @@ class SpeedSettings:
 @dataclass(frozen=True)
 class Limits:
     side_budget_s: float = 300  # per side per size
+    side_total_s: float | None = None  # per side across all sizes (None: no limit)
     max_rows: int = 1_000_000
     output_max_bytes: int = 50 * 2**20
     extract_max_rows: int = 1000

@@ -32,6 +32,7 @@ LANGUAGE_TEXT = {"python": "Python", "r": "R"}
 REASON_TEXT = {
     "timed_out_at_smaller_size": "timed out at a smaller size",
     "data_error": "data error",
+    "side_time_used": "its time limit was used up",
 }
 _WIDTH = 16  # label column
 BY_COLUMN_MAX = 8  # columns named on the "by column" line

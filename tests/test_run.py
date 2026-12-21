@@ -178,6 +178,18 @@ def test_timeout_marks_larger_sizes_not_run(tmp_path: Path) -> None:
     assert second["speed"] is None
 
 
+def test_side_total_stops_later_sizes(tmp_path: Path) -> None:
+    sub = submission(py_side(LSTSQ), py_side(LSTSQ), sizes=(1000, 10000))
+    limits = Limits(side_budget_s=60, side_total_s=0.5)  # the first size uses it up
+    rec = load_record(run_submission(sub, tmp_path / "out", limits=limits, speed=FAST))
+    first, second = rec["sizes"]
+    assert first["sides"]["a"]["status"] == first["sides"]["b"]["status"] == "ok"
+    for s in "ab":
+        assert second["sides"][s]["status"] == "not_run"
+        assert second["sides"][s]["not_run_reason"] == "side_time_used"
+    assert "its time limit was used up" in format_summary(rec)
+
+
 def test_stage_split(tmp_path: Path) -> None:
     sub = submission(py_side(LSTSQ), py_side(SOLVE.format(limit=10**9)))
     split = tmp_path / "split"
