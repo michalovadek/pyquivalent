@@ -110,10 +110,12 @@ def _start_run(sub: Submission, out_dir: Path, integrity: str, sandbox: Sandbox)
     write_json(raw / "submission.json", sub.to_json())
 
 
-def _install(out_dir: Path) -> None:
-    """Build both environments; ``threads = None`` (all cores) becomes the core count."""
+def _install(out_dir: Path, sandbox: Sandbox) -> None:
+    """Build both environments, each side's through ``sandbox``; ``threads = None`` (all
+    cores) becomes the core count."""
     raw = out_dir / "raw"
     sub = load_submission(raw)
+    run_id = str(read_json(raw / "run.json")["id"])
     scrub = Scrubber.for_run(out_dir)
     envs: dict[str, dict] = {}
     built: dict[tuple, tuple[str, Any]] = {}  # an environment spec -> (side, Environment)
@@ -137,8 +139,9 @@ def _install(out_dir: Path) -> None:
             else:
                 as_of = asof.side_as_of(side) if side.environment is None else None
                 env = build_environment(
-                    side, cache=cache_dir(), as_of=as_of, threads=threads, log=log
-                )
+                    side, cache=cache_dir(), as_of=as_of, threads=threads, log=log,
+                    sandbox=sandbox, side_name=name, run_id=run_id,
+                )  # fmt: skip
                 built[spec] = (name, env)
         except InstallError as exc:
             entry.update(
@@ -192,7 +195,7 @@ def run_submission(
     raw = out_dir / "raw"
     if "install" in stages:
         _start_run(sub, out_dir, level, sandbox)
-        _install(out_dir)
+        _install(out_dir, sandbox)
     else:
         if not (raw / "run.json").is_file():
             raise StageError(f"{raw} holds no run; run the install stage first")

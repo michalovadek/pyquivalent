@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 import warnings
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -39,6 +40,7 @@ from ..worker import Launch
 from . import rig
 from .common import (
     KEY_CHARS,
+    Confinement,
     Environment,
     InfraError,
     InstallError,
@@ -257,6 +259,14 @@ options(repos = c(CRAN = repo))
 pak::pkg_install(refs, lib = lib, ask = FALSE, upgrade = TRUE)
 """
 
+# The same, in a unit of the side: the unit creates its library, and removes pak's lock
+# files itself (the runner cannot delete in a directory the side owns).
+_PAK_CONFINED = (
+    "dir.create(@LIB@, recursive = TRUE, showWarnings = FALSE)\n"
+    + _PAK_INSTALL
+    + 'unlink(file.path(lib, "_cache"), recursive = TRUE)\n'
+)
+
 
 def _fill(template: str, **values: object) -> str:
     """Replace ``@NAME@`` placeholders with R literals, in one pass (so a value that
@@ -363,13 +373,26 @@ def _choose_r(
     return default, wanted, True
 
 
-def build(side: Side, *, cache: Path, as_of: date | None, threads: int, log: Path) -> Environment:
+def build(
+    side: Side,
+    *,
+    cache: Path,
+    as_of: date | None,
+    threads: int,
+    log: Path,
+    confine: Confinement | None = None,
+) -> Environment:
     r, wanted, fallback = _choose_r(side, as_of, cache, log)
     refs = sorted({ref.strip() for ref in (*side.packages, *side.inferred)})
     # The stamp is the as-of date D (or today). While D + PPM_LAG is not yet in the past,
     # ppm_snapshot() builds from "latest"; that environment then stays cached under D.
     stamp = (as_of or today_utc()).isoformat()
     key = cache_key("r", r.version, r.arch, r.platform, refs, stamp)
+    if confine is not None:
+        return _build_confined(
+            r, refs, wanted=wanted, fallback=fallback, as_of=as_of, key=key, cache=cache,
+            threads=threads, log=log, confine=confine,
+        )  # fmt: skip
     target = cache / "envs" / f"r-{key[:KEY_CHARS]}"
 
     def install(tmp: Path) -> dict:
@@ -417,6 +440,82 @@ def build(side: Side, *, cache: Path, as_of: date | None, threads: int, log: Pat
         threads=threads,
         executable=r.rscript,
         env_dir=target,
+        key=key,
+    )
+    return environment("r", launch, m)
+
+
+def _build_confined(
+    r: _R,
+    refs: list[str],
+    *,
+    wanted: str | None,
+    fallback: bool,
+    as_of: date | None,
+    key: str,
+    cache: Path,
+    threads: int,
+    log: Path,
+    confine: Confinement,
+) -> Environment:
+    """The library built in the side's own area by pak, running in a unit of the side.
+
+    R (and rig's R versions) and pak are the runner's: trusted tools, run before any code of
+    the side's. The install script reaches the unit through the sandbox's handoff
+    directory, because a unit has a ``/tmp`` of its own. Nothing is cached across runs.
+    """
+    lib = confine.area / "envs" / f"r-{key[:KEY_CHARS]}"
+    if lib.exists():
+        confine.sandbox.remove(lib)
+    repos = None
+    if refs:
+        tools = _ensure_pak(r, cache, log)
+        snapshot = ppm_snapshot(as_of, today_utc())
+        script = _fill(
+            _PAK_CONFINED,
+            tools=str(tools),
+            lib=str(lib),
+            refs=refs,
+            spec=f"PPM@{snapshot}",
+            fallback=p3m_url(snapshot),
+        )
+        handoff = confine.sandbox.handoff()
+        if handoff is None:
+            raise ValueError(f"the {confine.sandbox.name} sandbox has no handoff directory")
+        path = handoff / f"install-{uuid.uuid4().hex}.R"
+        path.write_text(script, encoding="utf-8")
+        try:
+            code, out = confine.run(
+                [r.rscript, path], log=log, timeout_s=INSTALL_TIMEOUT_S, env=_isolated_env(r, lib)
+            )
+        except subprocess.TimeoutExpired:
+            raise RTimeout(
+                f"installing {', '.join(refs)} timed out after {INSTALL_TIMEOUT_S} s"
+            ) from None
+        finally:
+            path.unlink(missing_ok=True)
+        if code != 0:
+            raise install_failure(f"pak could not install {', '.join(refs)}", out)
+        m = re.search(r"^@@PYQ-REPO@@ (\S+)", out, re.MULTILINE)
+        repos = m.group(1) if m else None
+    else:
+        confine.sandbox.give(confine.side, lib)
+    launch = Launch("r", r.rscript, _isolated_env(r, lib, threads), log.parent)
+    desc = describe_env(launch, confine=confine)
+    m = manifest(
+        language="r",
+        desc=desc,
+        implementation="R",
+        packages=_packages(desc),
+        requested=refs,
+        resolved_r=wanted,
+        resolved_r_fallback=fallback,
+        repos=repos,
+        as_of=as_of,
+        managed=True,
+        threads=threads,
+        executable=r.rscript,
+        env_dir=lib,
         key=key,
     )
     return environment("r", launch, m)

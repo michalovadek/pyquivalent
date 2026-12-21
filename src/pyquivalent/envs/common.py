@@ -37,6 +37,7 @@ from typing import Any, Literal
 from .. import config
 from ..errors import InfraError as InfraError  # re-exported: defined there for data.py
 from ..safetail import safe_tail
+from ..sandbox import Sandbox
 from ..worker import (
     Launch,
     WorkerCrashed,
@@ -254,21 +255,111 @@ def environment(language: Literal["r", "python"], launch: Launch, m: dict) -> En
     return Environment(language, launch, bool(m["managed"]), m, m["as_of"])
 
 
-def describe_env(launch: Launch, timeout_s: float = 300) -> dict:
-    """Run the harness ``describe`` in the environment; a crash is an InstallError."""
-    with tempfile.TemporaryDirectory(prefix="pyq-describe-") as tmp:
+@dataclass(frozen=True)
+class Confinement:
+    """How a build runs a side's code when the sandbox isolates the sides: every program
+    that installs into, starts or inspects the side's environment runs as a unit of
+    ``side`` (``Sandbox.command``), never as the runner. An installing unit keeps the
+    network and may write the side's ``envs``, ``uv-cache`` and ``home``; an inspecting
+    unit has no network and may write ``home`` and ``uv-cache``."""
+
+    sandbox: Sandbox
+    side: str
+    run_id: str
+
+    @property
+    def area(self) -> Path:
+        area = self.sandbox.area(self.side)
+        if area is None:
+            raise ValueError(f"the {self.sandbox.name} sandbox has no side areas")
+        return area
+
+    def unit(self) -> str:
+        return self.sandbox.unit_name(self.side, self.run_id)
+
+    def run(
+        self, cmd: Sequence[str | Path], *, log: Path, timeout_s: float, env: Mapping[str, str]
+    ) -> tuple[int, str]:
+        """:func:`run_logged` in an installing unit."""
+        unit = self.unit()
+        argv, penv, cwd = self.sandbox.command(
+            self.side,
+            [str(c) for c in cmd],
+            env,
+            unit=unit,
+            cwd=self.area / "home",
+            writable=[self.area / "envs", self.area / "uv-cache", self.area / "home"],
+            network=True,
+        )
         try:
-            return describe(launch, Path(tmp) / "describe.json", timeout_s=timeout_s)
-        except WorkerTimeout as exc:
-            raise InfraError(f"describing the environment timed out: {exc}") from exc
-        except WorkerCrashed as exc:
-            raise InstallError(
-                f"the environment at {launch.executable} does not start:\n{exc}", exc.stderr_tail
-            ) from exc
-        except (OSError, ValueError) as exc:
-            raise InstallError(
-                f"cannot describe the environment at {launch.executable}: {exc}"
-            ) from exc
+            return run_logged(argv, log=log, timeout_s=timeout_s, env=penv, cwd=cwd)
+        finally:
+            self.sandbox.stop(unit)
+
+    def query(
+        self, cmd: Sequence[str | Path], *, env: Mapping[str, str], timeout_s: float
+    ) -> subprocess.CompletedProcess[str]:
+        """``subprocess.run`` with its output captured, in an inspecting unit."""
+        unit = self.unit()
+        argv, penv, cwd = self.sandbox.command(
+            self.side,
+            [str(c) for c in cmd],
+            env,
+            unit=unit,
+            cwd=self.area / "home",
+            writable=[self.area / "home", self.area / "uv-cache"],
+            network=False,
+        )
+        try:
+            return subprocess.run(
+                argv,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=penv,
+                cwd=None if cwd is None else str(cwd),
+                timeout=timeout_s,
+                check=False,
+            )
+        finally:
+            self.sandbox.stop(unit)
+
+
+def describe_env(
+    launch: Launch, timeout_s: float = 300, *, confine: Confinement | None = None
+) -> dict:
+    """Run the harness ``describe`` in the environment (in an inspecting unit of the side
+    when ``confine`` is given); a crash is an InstallError."""
+    if confine is None:
+        with tempfile.TemporaryDirectory(prefix="pyq-describe-") as tmp:
+            return _describe(launch, Path(tmp) / "describe.json", timeout_s, {})
+    unit = confine.unit()
+    out = confine.area / "home" / f"describe-{unit}.json"
+    try:
+        return _describe(
+            launch, out, timeout_s, {"sandbox": confine.sandbox, "side": confine.side, "unit": unit}
+        )
+    finally:
+        confine.sandbox.stop(unit)
+        with contextlib.suppress(OSError):
+            out.unlink()
+
+
+def _describe(launch: Launch, out: Path, timeout_s: float, kw: dict[str, Any]) -> dict:
+    try:
+        return describe(launch, out, timeout_s=timeout_s, **kw)
+    except WorkerTimeout as exc:
+        raise InfraError(f"describing the environment timed out: {exc}") from exc
+    except WorkerCrashed as exc:
+        raise InstallError(
+            f"the environment at {launch.executable} does not start:\n{exc}", exc.stderr_tail
+        ) from exc
+    except (OSError, ValueError) as exc:
+        raise InstallError(
+            f"cannot describe the environment at {launch.executable}: {exc}"
+        ) from exc
 
 
 # ---------------------------------------------------------------- logged subprocesses

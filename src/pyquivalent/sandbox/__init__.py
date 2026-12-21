@@ -105,6 +105,10 @@ class Sandbox:
         """The uv a unit runs, if not the runner's own."""
         return None
 
+    def pythons(self) -> Path | None:
+        """Where uv puts the Pythons that units run (``UV_PYTHON_INSTALL_DIR``), if fixed."""
+        return None
+
     def unit_name(self, side: str, run_id: str) -> str:
         return f"pyq-{side}-{run_id}-{next(self._count)}"
 
@@ -210,6 +214,9 @@ class SystemdSandbox(Sandbox):
 
     def uv(self) -> Path:
         return self.root / "tools" / "bin" / "uv"
+
+    def pythons(self) -> Path:
+        return self.root / "tools" / "python"
 
 
 def sandbox_named(name: str) -> Sandbox:

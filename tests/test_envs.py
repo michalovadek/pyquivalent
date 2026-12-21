@@ -27,6 +27,7 @@ from pyquivalent.envs import (
     r_env,
     thread_env,
 )
+from pyquivalent.sandbox import Sandbox
 from pyquivalent.submission import Side
 from pyquivalent.worker import Launch
 
@@ -700,6 +701,100 @@ def test_managed_r_env_as_of(rscript, r_cache, tmp_path):
     assert pk["R6"]["version"] == "2.5.1"
 
 
+# ---------------------------------------------------------------- in the sandbox
+
+
+class _Units(Sandbox):
+    """An isolated sandbox that runs every unit plainly, as the current user, in side areas
+    under ``root``, and records each unit."""
+
+    isolated = True
+    name = "test-units"
+
+    def __init__(self, root: Path) -> None:
+        super().__init__()
+        self.root = root
+        self.units: list[dict] = []
+        for side in "ab":
+            for sub in ("envs", "uv-cache", "home", "numba"):
+                (root / "side" / side / sub).mkdir(parents=True, exist_ok=True)
+        (root / "handoff").mkdir(parents=True, exist_ok=True)
+
+    def command(self, side, argv, env, *, unit, cwd, writable=(), network=False,
+                runtime_max_s=None):  # fmt: skip
+        argv = [str(a) for a in argv]
+        self.units.append({"side": side, "argv": argv, "unit": unit, "network": network,
+                           "writable": list(writable)})  # fmt: skip
+        return super().command(side, argv, env, unit=unit, cwd=cwd)
+
+    def area(self, side: str) -> Path:
+        return self.root / "side" / side
+
+    def handoff(self) -> Path:
+        return self.root / "handoff"
+
+
+def test_unmanaged_side_is_refused_in_the_sandbox(tmp_path):
+    with pytest.raises(InstallError, match="sandbox"):
+        build_environment(
+            _py_side(environment="current"), cache=tmp_path / "cache", as_of=None, threads=1,
+            log=tmp_path / "a.log", sandbox=_Units(tmp_path / "srv"),
+        )  # fmt: skip
+
+
+@pytest.mark.network
+def test_python_install_runs_inside_the_side_units(tmp_path, monkeypatch):
+    units = _Units(tmp_path / "srv")
+    started: list[list[str]] = []
+    real_popen = subprocess.Popen
+
+    class Spy(real_popen):  # every process this one starts
+        def __init__(self, args, *a, **kw):
+            started.append([str(x) for x in args])
+            super().__init__(args, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "Popen", Spy)
+    env = build_environment(
+        _py_side(python="3.13"), cache=tmp_path / "cache", as_of=None, threads=1,
+        log=tmp_path / "logs" / "a.log", sandbox=units, side_name="a", run_id="r1",
+    )  # fmt: skip
+    target = Path(env.manifest["env_dir"])
+    assert target.parent == tmp_path / "srv" / "side" / "a" / "envs"
+    kinds = {}
+    for u in units.units:
+        assert u["side"] == "a"
+        kind = next(k for k in ("venv", "install", "describe", "list", "freeze") if k in u["argv"])
+        kinds[kind] = u["network"]
+    assert kinds == {"venv": True, "install": True, "describe": False, "list": False,
+                     "freeze": False}  # fmt: skip
+    # the runner itself never starts a program that touches the side's environment
+    in_units = [u["argv"] for u in units.units]
+    for argv in started:
+        if any(str(target) in a for a in argv):
+            assert argv in in_units, argv
+    assert {"numpy", "pandas"} <= {p["name"] for p in env.manifest["packages"]}
+
+
+@pytest.mark.r
+@pytest.mark.network
+def test_r_install_runs_in_a_unit_from_the_handoff_directory(rscript, r_cache, tmp_path):
+    units = _Units(tmp_path / "srv")
+    env = build_environment(
+        _r_side(packages=("jsonlite",)), cache=r_cache, as_of=None, threads=1,
+        log=tmp_path / "b.log", sandbox=units, side_name="b", run_id="r1",
+    )  # fmt: skip
+    handoff = str(units.handoff())
+    installs = [u for u in units.units if any(a.startswith(handoff) for a in u["argv"])]
+    assert len(installs) == 1 and installs[0]["network"] is True
+    assert all(u["side"] == "b" for u in units.units)
+    assert list(units.handoff().iterdir()) == []  # the script is gone after use
+    lib = Path(env.launch.env["R_LIBS_USER"])
+    assert lib.parent == tmp_path / "srv" / "side" / "b" / "envs"
+    assert "jsonlite" in {p["name"] for p in env.manifest["packages"]}
+    describes = [u for u in units.units if "describe" in u["argv"]]
+    assert len(describes) == 1 and describes[0]["network"] is False
+
+
 # ---------------------------------------------------------------- package sources
 
 
@@ -720,7 +815,7 @@ def test_python_package_sources_are_reduced(monkeypatch, tmp_path):
         "numpy==2.2.0",
     ])  # fmt: skip
 
-    def query(uv, args):
+    def query(uv, args, confine=None):
         return json.dumps(listing) if args[1] == "list" else freeze
 
     monkeypatch.setattr(python_env, "_uv_query", query)

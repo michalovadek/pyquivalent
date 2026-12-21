@@ -252,6 +252,21 @@ def test_sides_asking_for_one_environment_share_its_build(tmp_path: Path, monkey
     assert "same environment as side a" in (raw / "install-b.log").read_text(encoding="utf-8")
 
 
+def test_install_passes_the_sandbox_and_run_to_the_builds(tmp_path: Path, monkeypatch) -> None:
+    seen = []
+    real = run_mod.build_environment
+
+    def spy(side, **kw):
+        seen.append((kw["side_name"], kw["sandbox"].name, kw["run_id"]))
+        return real(side, **kw)
+
+    monkeypatch.setattr(run_mod, "build_environment", spy)
+    sub = submission(py_side(LSTSQ), py_side(SOLVE.format(limit=10**9)))  # one shared build
+    raw = run_submission(sub, tmp_path / "out", stages=("install",))
+    run_id = json.loads((raw / "run.json").read_text(encoding="utf-8"))["id"]
+    assert seen == [("a", "none", run_id)]
+
+
 def test_missing_tool_is_an_infra_error(tmp_path: Path, monkeypatch) -> None:
     def no_uv(*args, **kwargs):
         raise FileNotFoundError("uv not found on PATH; install it")

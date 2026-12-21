@@ -13,9 +13,10 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
+from ..sandbox import Sandbox
 from ..submission import Side
 from . import asof, common, python_env, r_env
-from .common import Environment, InfraError, InstallError, thread_env
+from .common import Confinement, Environment, InfraError, InstallError, thread_env
 
 __all__ = [
     "Environment",
@@ -31,13 +32,25 @@ __all__ = [
 
 
 def build_environment(
-    side: Side, *, cache: Path, as_of: date | None, threads: int, log: Path
+    side: Side,
+    *,
+    cache: Path,
+    as_of: date | None,
+    threads: int,
+    log: Path,
+    sandbox: Sandbox | None = None,
+    side_name: str = "a",
+    run_id: str = "",
 ) -> Environment:
     """Build (or reuse from ``cache``) the environment for ``side``.
 
     Installer output is appended to ``log``; the launch's working directory is
     ``log``'s directory. Raises :class:`InstallError` for user-caused failures and
-    :class:`InfraError` for network or service failures.
+    :class:`InfraError` for network or service failures. When ``sandbox`` isolates the
+    sides, everything that runs the side's code (installers, ``describe``, the package
+    listing) runs in units of ``side_name`` (:class:`~.common.Confinement`), the build lives
+    in the side's own area and nothing is cached across runs; an existing environment
+    (``environment``) cannot be used then.
     """
     cache, log = Path(cache), Path(log)
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -47,6 +60,13 @@ def build_environment(
         mod = r_env
     else:
         raise ValueError(f"unknown side language {side.language!r}")
+    confine = None
+    if sandbox is not None and sandbox.isolated:
+        confine = Confinement(sandbox, side_name, run_id)
     if side.environment is not None:
+        if confine is not None:
+            raise InstallError(
+                "an existing environment cannot run in the sandbox; leave out environment"
+            )
         return mod.unmanaged(side, threads=threads, log=log)
-    return mod.build(side, cache=cache, as_of=as_of, threads=threads, log=log)
+    return mod.build(side, cache=cache, as_of=as_of, threads=threads, log=log, confine=confine)

@@ -34,6 +34,7 @@ from ..worker import Launch
 from . import asof
 from .common import (
     KEY_CHARS,
+    Confinement,
     Environment,
     InfraError,
     InstallError,
@@ -101,10 +102,14 @@ def venv_python(venv: Path) -> Path:
     return venv / "bin" / "python"
 
 
-def _uv_env() -> dict[str, str]:
+def _uv_env(confine: Confinement | None = None) -> dict[str, str]:
+    """uv's environment; in a sandbox with a fixed place for Pythons, that place."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("UV_") or k in _UV_KEEP}
     env.pop("VIRTUAL_ENV", None)  # every call names its interpreter with --python
     env.update(_NO_PROMPTS)
+    pythons = confine.sandbox.pythons() if confine is not None else None
+    if pythons is not None:
+        env["UV_PYTHON_INSTALL_DIR"] = str(pythons)
     return env
 
 
@@ -147,17 +152,22 @@ def check_runs(exe: Path, cache: Path) -> None:
         raise InfraError(f"{exe} did not start within {QUERY_TIMEOUT_S} s") from None
 
 
-def _uv_query(uv: Path, args: list[str]) -> str:
+def _uv_query(uv: Path, args: list[str], confine: Confinement | None = None) -> str:
     try:
-        proc = subprocess.run(
-            [str(uv), *args, "--no-config"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=_uv_env(),
-            timeout=QUERY_TIMEOUT_S,
-        )
+        if confine is not None:  # the side's environment runs only in the side's units
+            proc = confine.query(
+                [uv, *args, "--no-config"], env=_uv_env(confine), timeout_s=QUERY_TIMEOUT_S
+            )
+        else:
+            proc = subprocess.run(
+                [str(uv), *args, "--no-config"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=_uv_env(),
+                timeout=QUERY_TIMEOUT_S,
+            )
     except subprocess.TimeoutExpired:
         raise InfraError(f"uv {' '.join(args[:2])} timed out after {QUERY_TIMEOUT_S} s") from None
     if proc.returncode != 0:
@@ -179,15 +189,16 @@ def _package(name: str, version: Any, source: str, sha: str | None) -> dict:
     return entry
 
 
-def packages(uv: Path, python: Path) -> list[dict]:
+def packages(uv: Path, python: Path, confine: Confinement | None = None) -> list[dict]:
     """Installed distributions: versions from ``uv pip list``, sources from ``uv pip freeze``
     (``"pypi"``, or the URL of a direct install, with its commit as ``sha``). Local and
-    editable installs are ``"local"`` with their basename (``_package``)."""
+    editable installs are ``"local"`` with their basename (``_package``). With ``confine``
+    both run in the side's units; their output is parsed as untrusted text."""
     listing = json.loads(
-        _uv_query(uv, ["pip", "list", "--format", "json", "--python", str(python)])
+        _uv_query(uv, ["pip", "list", "--format", "json", "--python", str(python)], confine)
     )
     sources: dict[str, tuple[str, str | None]] = {}
-    for line in _uv_query(uv, ["pip", "freeze", "--python", str(python)]).splitlines():
+    for line in _uv_query(uv, ["pip", "freeze", "--python", str(python)], confine).splitlines():
         line = line.strip()
         if m := _FREEZE_EQ.match(line):
             sources[_norm(m.group(1))] = ("pypi", None)
@@ -204,7 +215,15 @@ def packages(uv: Path, python: Path) -> list[dict]:
     return sorted(out, key=lambda p: _norm(p["name"]))
 
 
-def build(side: Side, *, cache: Path, as_of: date | None, threads: int, log: Path) -> Environment:
+def build(
+    side: Side,
+    *,
+    cache: Path,
+    as_of: date | None,
+    threads: int,
+    log: Path,
+    confine: Confinement | None = None,
+) -> Environment:
     uv = find_uv()
     reqs = requirements(side)
     if any(r.startswith("-") for r in reqs):
@@ -213,6 +232,11 @@ def build(side: Side, *, cache: Path, as_of: date | None, threads: int, log: Pat
     index = repos()
     stamp = (as_of or today_utc()).isoformat()
     key = cache_key("python", python, reqs, stamp, index)
+    if confine is not None:
+        return _build_confined(
+            uv, reqs, python=python, fallback=fallback, index=index, as_of=as_of, key=key,
+            threads=threads, log=log, confine=confine,
+        )  # fmt: skip
     target = cache / "envs" / f"py-{key[:KEY_CHARS]}"
     work = target.parent  # build_cached creates it
 
@@ -253,6 +277,85 @@ def build(side: Side, *, cache: Path, as_of: date | None, threads: int, log: Pat
         desc=desc,
         implementation=desc.get("implementation"),
         packages=packages(uv, target),
+        requested=reqs,
+        resolved_python=python,
+        resolved_python_fallback=fallback,
+        repos=index,
+        as_of=as_of,
+        managed=True,
+        threads=threads,
+        executable=exe,
+        env_dir=target,
+        key=key,
+    )
+    return environment("python", launch, m)
+
+
+def _build_confined(
+    uv: Path,
+    reqs: list[str],
+    *,
+    python: str,
+    fallback: bool,
+    index: str,
+    as_of: date | None,
+    key: str,
+    threads: int,
+    log: Path,
+    confine: Confinement,
+) -> Environment:
+    """The environment built in the side's own area, by uv running in the side's units.
+
+    Only the Python itself is installed by the runner (``uv python install``: uv's own
+    builds, no code of the side's). Nothing is cached across runs or renamed into a cache.
+    """
+    env = _uv_env(confine)
+    try:
+        code, out = run_logged(
+            [uv, "python", "install", "--no-config", python],
+            log=log, env=env, cwd=log.parent, timeout_s=VENV_TIMEOUT_S,
+        )  # fmt: skip
+    except subprocess.TimeoutExpired:
+        raise InfraError(f"installing Python {python} timed out after {VENV_TIMEOUT_S} s") from None
+    if code != 0:
+        raise install_failure(f"installing Python {python} failed (uv exit {code})", out)
+    target = confine.area / "envs" / f"py-{key[:KEY_CHARS]}"
+    if target.exists():
+        confine.sandbox.remove(target)
+    side_uv = confine.sandbox.uv() or uv
+
+    def in_unit(args: list[str], what: str, timeout_s: float) -> None:
+        try:
+            code, out = confine.run([side_uv, *args], log=log, timeout_s=timeout_s, env=env)
+        except subprocess.TimeoutExpired:
+            raise InfraError(f"{what} timed out after {timeout_s} s") from None
+        if code != 0:
+            raise install_failure(f"{what} failed (uv exit {code})", out)
+
+    in_unit(
+        ["venv", "--no-config", str(target), "--python", python, "--relocatable", "--no-project"],
+        f"creating a Python {python} environment",
+        VENV_TIMEOUT_S,
+    )
+    args = ["pip", "install", "--no-config", "--python", str(target), "--compile-bytecode"]
+    args.append("--link-mode=copy")
+    if as_of is not None:
+        args += ["--exclude-newer", exclude_newer(as_of)]
+    in_unit([*args, "--", *reqs], f"installing {', '.join(reqs)}", INSTALL_TIMEOUT_S)
+    exe = venv_python(target)
+    path = os.pathsep.join([str(exe.parent), os.environ.get("PATH", "")])
+    launch = Launch(
+        "python",
+        exe,
+        launch_env(threads, drop=_SIDE_DROP, VIRTUAL_ENV=str(target), PATH=path),
+        log.parent,
+    )
+    desc = describe_env(launch, confine=confine)
+    m = manifest(
+        language="python",
+        desc=desc,
+        implementation=desc.get("implementation"),
+        packages=packages(side_uv, target, confine),
         requested=reqs,
         resolved_python=python,
         resolved_python_fallback=fallback,
