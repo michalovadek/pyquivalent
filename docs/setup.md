@@ -56,6 +56,40 @@ pyquivalent stops with a message when it first builds a Python environment there
 because unpinned environments are rebuilt daily and the old ones are kept. It can be
 deleted at any time.
 
+## Running the sides as separate users
+
+On Linux, `pyquivalent run --sandbox systemd` starts every process of a side as a
+short-lived systemd service of that side's own user, `pyq-a` or `pyq-b`. A service that
+runs the side's code has no network, not even name lookups. It can write only its
+process's output directory and its side's own home. Everything it starts ends with it.
+Files it leaves in shared memory are removed once the side's services have ended. The
+services that install packages keep the network and write only the side's own
+environments and caches. pyquivalent never starts a program from a side's environment
+outside that side's services. Records of such runs give the integrity `isolated-users`.
+
+The machine needs systemd and passwordless `sudo` for the user who runs pyquivalent.
+pyquivalent's own environment, its cache and the output directory must lie under
+`/srv/pyq`, where the sides can read them. The services see an empty `/home` and a `/tmp`
+of their own, so nothing a side needs, R included, may lie there. The setup script that
+ships with pyquivalent creates the two users and `/srv/pyq`:
+
+```sh
+sudo bash "$(pyquivalent sandbox-script)" setup "$(command -v uv)"
+sudo bash "$(pyquivalent sandbox-script)" verify /path/the/sides/must/not/see
+```
+
+`verify` checks, from inside a service of each side, that the side cannot write the tools
+or the other side's files, reach the network, look up a name or leave files in shared
+memory. The sides' homes, caches and environments under `/srv/pyq/side` stay from one run
+to the next. `teardown` removes them, with the users and `/srv/pyq`. On a machine that
+runs submissions from different people, run `teardown` and `setup` between submissions.
+Without `--sandbox` both sides run as the user who starts pyquivalent, as they do on
+macOS and Windows.
+
+`--side-total SECONDS` limits the time each side's processes may spend starting and in
+calls, summed over all sizes. A side that has used it up is not run at the remaining
+sizes.
+
 ## Network access
 
 Building environments needs access to PyPI, Posit Package Manager and, once, r-lib's pak
