@@ -81,6 +81,17 @@ def test_is_pinned():
     assert not unlisted.is_pinned("b")
 
 
+def test_a_side_with_no_package_is_not_pinned() -> None:
+    # nothing dates its environment: it takes R's or numpy's latest release
+    bare = parse_submission(
+        raw(
+            a={"language": "r", "code": "function(data) coef(lm(y ~ x1, data))"},
+            b={"language": "python", "code": "def run(data):\n    return data.mean()\n"},
+        )
+    )
+    assert not bare.is_pinned("a") and not bare.is_pinned("b")
+
+
 def test_frame_rejected_for_r():
     with pytest.raises(SubmissionError) as e:
         parse_submission(raw(a={"language": "r", "code": "x", "frame": "polars"}))

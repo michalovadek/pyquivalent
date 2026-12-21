@@ -32,9 +32,9 @@ visible to a side. Environments are kept in a cache under a hash of everything t
 them, so a later run of the same side reuses its environment.
 
 How a side's packages are resolved depends on whether the side is *pinned*. A side is
-pinned when every package it lists names an exact version (`fixest@0.12.1`,
-`pyfixest==0.30.0` or a git commit) and its code loads no package it does not list. A
-pinned side has an *as-of date*, the newest release date among its pins. Its other
+pinned when it lists at least one package, every package it lists names an exact version
+(`fixest@0.12.1`, `pyfixest==0.30.0` or a git commit) and its code loads no package it does
+not list. A pinned side has an *as-of date*, the newest release date among its pins. Its other
 dependencies are resolved as they stood on that date, from Posit Package Manager's dated
 snapshots for R and from the PyPI uploads up to that date for Python. Without `python`, its
 Python version is the newest one its pins had wheels for on that date. An unpinned side

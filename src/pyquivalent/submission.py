@@ -116,8 +116,12 @@ def ref_pinned(ref: str, language: str) -> bool:
 
 
 def side_is_pinned(s: Side) -> bool:
-    """A side is pinned when nothing was inferred and every requested ref is pinned."""
-    return not s.inferred and all(ref_pinned(p, s.language) for p in s.packages)
+    """A side is pinned when it names at least one package, nothing was inferred and every
+    requested ref is pinned: its newest pin then dates the whole environment. A side with no
+    package at all has nothing to date it, so it takes the latest releases."""
+    return (
+        bool(s.packages) and not s.inferred and all(ref_pinned(p, s.language) for p in s.packages)
+    )
 
 
 @dataclass(frozen=True)
