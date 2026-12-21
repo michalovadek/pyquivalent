@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, NoReturn, cast
 
-from pyquivalent.config import BATCH_COPY_BYTES, THREAD_VARS
+from pyquivalent.config import BATCH_COPY_BYTES, SIDE_ENV_VARS
 from pyquivalent.frame import r_literal
 from pyquivalent.harness import harness_path
 from pyquivalent.safetail import MARK, safe_tail
@@ -42,15 +42,6 @@ LOG_CAP = 1_000_000
 STDERR_TAIL = 4096  # characters of stderr kept for crash messages (see _keep_stderr)
 MAX_SEED = 2**31 - 1
 _EOF = object()
-
-
-# What a side's process needs from its launch environment. sudo resets the environment, so
-# under a sudo prefix these (and only these) are passed on its command line through env(1):
-# never the runner's other variables, which can hold secrets.
-SIDE_ENV_VARS = (
-    *THREAD_VARS, "PYTHONUTF8", "VIRTUAL_ENV", "PATH", "R_LIBS_USER", "R_LIBS_SITE",
-    "R_PROFILE_USER", "R_ENVIRON_USER", "NUMBA_CACHE_DIR", "LANG", "LC_ALL", "TZ",
-)  # fmt: skip
 
 
 @dataclass(frozen=True)

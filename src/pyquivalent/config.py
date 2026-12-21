@@ -20,6 +20,14 @@ THREAD_VARS = (
     "R_DATATABLE_NUM_THREADS",
 )  # fmt: skip
 
+# What a side's process needs from its launch environment. A sandbox that starts it as
+# another user passes these (and only these) on: never the runner's other variables, which
+# can hold secrets.
+SIDE_ENV_VARS = (
+    *THREAD_VARS, "PYTHONUTF8", "VIRTUAL_ENV", "PATH", "R_LIBS_USER", "R_LIBS_SITE",
+    "R_PROFILE_USER", "R_ENVIRON_USER", "NUMBA_CACHE_DIR", "LANG", "LC_ALL", "TZ",
+)  # fmt: skip
+
 # A timed batch holds k fresh copies of the data at once, so k is capped at
 # max(1, BATCH_COPY_BYTES // the data's bytes) (``worker.batch_cap``).
 BATCH_COPY_BYTES = 512 * 2**20
