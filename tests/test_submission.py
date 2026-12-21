@@ -189,6 +189,15 @@ def test_r_version_rejects_anything_else(version):
     assert any("[a].r" in p and "4.4.1" in p for p in ei.value.problems)
 
 
+@pytest.mark.parametrize("version", ["3", "--python-downloads-json-url=x", "3.12 "])
+def test_python_version_rejects_anything_else(version):
+    # uv python install gets the version as an argument: only a plain version number
+    side = {"language": "python", "code": "def run(data): return 1", "python": version}
+    with pytest.raises(SubmissionError) as ei:
+        parse_submission(raw(a=side))
+    assert any("[a].python" in p and "3.12" in p for p in ei.value.problems)
+
+
 def test_r_version_needs_a_managed_side():
     # an existing interpreter runs as is: it can't be given another R version
     side = {"language": "r", "code": "function(data) 1", "r": "4.4", "environment": "current"}

@@ -29,7 +29,8 @@ _DATA_KEYS = (*_DATA_SOURCES, "params", "seed", "sizes")
 _COMPARE_KEYS = ("preset", "keys", "column_map", "order_matters")
 _SHA = re.compile(r"[0-9a-f]{40}")
 MAX_SEED = 2**31 - 1  # R's set.seed takes a 32-bit signed integer
-R_VERSION = re.compile(r"\d+\.\d+(?:\.\d+)?", re.ASCII)  # "4.4" or "4.4.1"; rig gets it as is
+# "4.4" or "4.4.1", "3.12" or "3.12.4": rig and uv get it as an argument, so nothing else
+VERSION = re.compile(r"\d+\.\d+(?:\.\d+)?", re.ASCII)
 # A GitHub tarball of one commit: https://codeload.github.com/<owner>/<repo>/tar.gz/<sha>
 CODELOAD = re.compile(
     r"https?://codeload\.github\.com/([\w.-]+)/([\w.-]+)/(?:legacy\.)?(?:tar\.gz|zip)/"
@@ -221,10 +222,13 @@ def _parse_side(raw: Any, name: str, problems: list[str]) -> Side | None:
     r_version = raw.get("r")
     if lang == "python" and r_version is not None:
         problems.append(f"{path}.r applies to R sides only; remove it from a Python side")
-    elif isinstance(r_version, str) and not R_VERSION.fullmatch(r_version):
+    elif isinstance(r_version, str) and not VERSION.fullmatch(r_version):
         problems.append(f"{path}.r must be an R version number such as 4.4 or 4.4.1")
     elif r_version is not None and raw.get("environment") is not None:
         problems.append(f"{path}.r can't be combined with environment: an existing R runs as it is")
+    py_version = raw.get("python")
+    if isinstance(py_version, str) and not VERSION.fullmatch(py_version):
+        problems.append(f"{path}.python must be a Python version number such as 3.12 or 3.12.4")
     stochastic = raw.get("stochastic", False)
     if not isinstance(stochastic, bool):
         problems.append(f"{path}.stochastic must be true or false")

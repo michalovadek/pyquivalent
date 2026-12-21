@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from ..submission import R_VERSION, Side
+from ..submission import VERSION, Side
 from . import asof
 from .common import InfraError, append_log, is_network_failure, run_logged, tail
 
@@ -154,7 +154,7 @@ def parse_list(text: str) -> list[Installed]:
         if suffix in _ARCHES and native is not None and _ARCHES[suffix] != native:
             continue
         version, binary = entry.get("version"), entry.get("binary")
-        if not (isinstance(version, str) and R_VERSION.fullmatch(version)):
+        if not (isinstance(version, str) and VERSION.fullmatch(version)):
             continue
         if not isinstance(binary, str):
             continue
