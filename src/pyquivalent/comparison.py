@@ -1,11 +1,11 @@
 """The compare stage: build the record from ``raw/`` alone (see ``raw`` for the layout).
 
 For each size it reads the data, the input echoes and the first outputs, then computes
-the input check, the alignment and agreement, the certified comparison (a certified
-dataset only), self-agreement, the outcomes and the extracts. It writes
-``out_dir/record.json`` and ``out_dir/envs/<hash>.json``. The record is a function of
-``raw/`` only: comparing the same ``raw/`` again, anywhere, gives the same record, apart
-from ``run.compared_at`` (and ``run.compare_version``, the version comparing).
+the input check, the alignment and agreement, self-agreement, the outcomes and the
+extracts. It writes
+``out_dir/record.json`` and ``out_dir/envs/<hash>.json``. Comparing the same ``raw/`` again
+gives the same record, apart from ``run.compared_at`` (and ``run.compare_version``, the
+version comparing).
 
 **Self-agreement** of a side: within a process, each variant (an output that differed
 from that process's first) against its first output; across processes, each process's
@@ -14,16 +14,10 @@ own ``column_map`` applies to both (the submission's preset and keys as given). 
 process whose first output is bit-identical to the first process's reuses one comparison
 of the base output with itself, so it gets exactly what aligning it would give (the cap,
 or no digits when nothing numeric is compared or the alignment is blocked). ``varied``
-says whether any output differed at all, ``min_digits`` is the fewest digits found over
-finite pairs (None when nothing numeric was compared or a comparison was blocked), and
-``not_comparable`` counts the cells that had no digits
-(one output missing a value the other has, or infinities that differ).
-
-**Certified values** (NIST datasets): each side's outputs, under the side's own
-``column_map``, are aligned against the certified table (``term``, ``value``,
-``std_error``). The certified ``value`` is the estimate, so it is renamed to
-``estimate`` when the side has an estimate column; a side with only a ``value`` column (a
-named vector or Series) is compared value to value.
+says whether any output differed at all. Over all these comparisons, ``min_digits`` is the
+fewest digits found (None when no pair of numbers had digits or a comparison was blocked),
+``mismatches`` counts the text cells that differ and ``not_comparable`` the cells missing in
+one output only.
 """
 
 from __future__ import annotations
@@ -35,8 +29,8 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, record
-from .agreement import SelfAgreement, compare, self_agreement
-from .align import align, side_names
+from .agreement import SelfAgreement, compare, digits_json, self_agreement
+from .align import align
 from .config import Limits
 from .envs import common
 from .frame import Frame, FrameError, FrameTooLarge, fingerprint, read_frame, read_tables
@@ -44,9 +38,6 @@ from .publish import local_ref, public_location, public_ref, publish_manifest
 from .raw import SIDES, Scrubber, load_submission, now, read_json, side_of
 from .submission import CompareSpec, Side, Submission, _norm, _pkg_name
 from .worker import merge_warnings, reported_texts
-
-# The certified table (columns term, value, std_error): its value is the estimate.
-CERTIFIED_MAP = {"value": "estimate"}
 
 
 def _flag(values: list[bool | None]) -> bool | None:
@@ -60,25 +51,6 @@ def _side_spec(spec: CompareSpec, side: str) -> CompareSpec:
     """``spec`` for comparing a side with itself: its column map on both outputs."""
     own = dict(spec.column_map.get(side, {}))
     return replace(spec, column_map={"a": own, "b": dict(own)})
-
-
-def _certified(
-    tables: Mapping[str, Frame] | None,
-    cert: Frame,
-    data: Frame | None,
-    side_map: Mapping[str, str],
-) -> dict | None:
-    """A side's outputs (under its own ``side_map``) against the certified values: the
-    AgreementReport JSON, plus the alignment's outcomes."""
-    if tables is None:
-        return None
-    column_map = {"a": dict(side_map)}
-    if "estimate" in side_names(tables, "a", CompareSpec(column_map={"a": dict(side_map)})):
-        column_map["b"] = dict(CERTIFIED_MAP)
-    spec = CompareSpec(preset="statistics", column_map=column_map)
-    rep = align(tables, {"result": cert}, spec=spec, data=data)
-    agreement = compare(rep).to_json()
-    return {**agreement, "outcomes": list(dict.fromkeys([*rep.outcomes, *agreement["outcomes"]]))}
 
 
 def _fingerprints(tables: Mapping[str, Frame]) -> dict[str, str]:
@@ -131,10 +103,10 @@ class _Comparison:
                 try:
                     other = self.tables(v)
                 except FrameError:
-                    found.append(SelfAgreement(None, 0, True))
+                    found.append(SelfAgreement(None, 0, 0, True))
                     continue
                 if first is None:
-                    found.append(SelfAgreement(None, 0, True))
+                    found.append(SelfAgreement(None, 0, 0, True))
                 else:
                     found.append(self_agreement(first, other, spec))
             if first is not None and first is not base:
@@ -149,9 +121,10 @@ class _Comparison:
         blocked = not found or any(f.blocked for f in found)
         return {
             "varied": varied,
-            "min_digits": None if blocked or not scored else min(scored),
+            "min_digits": None if blocked or not scored else digits_json(min(scored)),
             "variants": variants,
             "processes": len(present),
+            "mismatches": sum(f.mismatches for f in found),
             "not_comparable": sum(f.not_comparable for f in found),
         }
 
@@ -196,9 +169,7 @@ class _Comparison:
         check = record.input_check(data, echoes) if data is not None else None
         speed_raw = ex.get("speed") or {}
         for s in SIDES:
-            sides[s]["extract_outweighs_call"] = record.extract_outweighs_call(
-                sides[s], speed_raw.get(s)
-            )
+            sides[s]["extract_outweighs_call"] = record.extract_outweighs_call(speed_raw.get(s))
 
         alignment = agreement = None
         worst: list[dict] = []
@@ -209,12 +180,6 @@ class _Comparison:
             report = compare(rep)
             agreement = report.to_json()
             worst = record.worst_rows(rep, report)
-        certified = None
-        cert = self.frame(ex.get("certified_dir"))
-        if cert is not None:
-            cmap = self.sub.compare.column_map
-            certified = {s: _certified(outputs[s], cert, data, cmap.get(s, {})) for s in SIDES}
-
         outcomes = record.size_outcomes(
             statuses={s: sides[s]["status"] for s in SIDES},
             input_matched=check["matched"] if check else None,
@@ -248,7 +213,6 @@ class _Comparison:
             "sides": sides,
             "alignment": alignment,
             "agreement": agreement,
-            "certified": certified,
             "speed": ex.get("speed"),
             "outcomes": outcomes,
             "extracts": extracts,
@@ -325,14 +289,6 @@ def _environment(side: Side) -> tuple[str, str | None]:
     return "local", public_location(side.environment)
 
 
-def _cold_start(side: Side, managed: bool | None) -> dict:
-    """How cold each side starts: every run gets a fresh ``NUMBA_CACHE_DIR`` (execute stage); Python
-    bytecode is compiled at install for managed environments (``uv pip install
-    --compile-bytecode``) and unknown for others; R has no such step (None)."""
-    compiled = (True if managed else None) if side.language == "python" else None
-    return {"fresh_numba_cache": True, "bytecode_compiled_at_install": compiled}
-
-
 def _side_record(
     sub: Submission,
     name: str,
@@ -364,11 +320,9 @@ def _side_record(
         "resolved": _resolved(side, m.get("packages") or []) if published else [],
         "environment": environment,
         "environment_basename": environment_name,
-        "managed": env.get("managed"),
         "threads": env.get("threads"),
         "threads_env": m.get("threads_env"),
         "threadpool_info": m.get("threadpool_info"),
-        "cold_start": _cold_start(side, env.get("managed")),
         "frame": side.frame,
         "python": side.python,
         "r": side.r,
@@ -409,7 +363,7 @@ def compare_stage(out_dir: Path) -> Path:
     hashes: dict[str, str | None] = dict.fromkeys(SIDES)
     for s in SIDES:
         if envs[s]["status"] == "ok" and envs[s].get("manifest") is not None:
-            published[s] = publish_manifest(envs[s]["manifest"], scrub, drop=common.VOLATILE_KEYS)
+            published[s] = publish_manifest(envs[s]["manifest"], scrub)
             hashes[s] = common.env_hash(published[s] or {})
     content_hash = sub.content_hash()
     rec = record.build_record(

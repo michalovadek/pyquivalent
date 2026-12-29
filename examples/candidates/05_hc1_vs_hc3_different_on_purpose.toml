@@ -1,6 +1,6 @@
 # Different on purpose: HC1 on side A, HC3 on side B. Expected: estimates agree to 13+
-# digits, standard errors to only about 2.5 to 4.5 digits (HC3's leverage correction is of
-# order k/n), more digits at the larger size. The headline is the standard errors'.
+# digits, standard errors to only about 2 to 3.5 digits (HC3's leverage correction is of
+# order k/n), more digits at the larger size.
 title = "HC1 vs HC3: a known difference"
 description = "The same OLS fit with two different robust standard errors."
 

@@ -1,6 +1,5 @@
 # Python against Python. Expected: both solve the same least-squares problem on
 # well-conditioned data (pinv against scipy's lstsq), so coefficients agree to 13+ digits.
-# The outputs are Series (term -> value), so the headline is over all compared columns.
 title = "Python vs Python: statsmodels OLS vs scikit-learn"
 description = "OLS coefficients from statsmodels and from scikit-learn's LinearRegression."
 

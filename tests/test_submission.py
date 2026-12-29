@@ -21,7 +21,7 @@ def raw(**over):
     return base
 
 
-@pytest.mark.parametrize("p", sorted(EXAMPLES.glob("*.toml")), ids=lambda p: p.name)
+@pytest.mark.parametrize("p", sorted(EXAMPLES.rglob("*.toml")), ids=lambda p: p.name)
 def test_load_examples(p):
     s = load_submission(p)
     assert isinstance(s, Submission)
@@ -111,10 +111,13 @@ def test_inferred_excludes_requested():
         )
     )
     assert s2.b.inferred == ("numpy",)
+    named = "rlang=url::https://example.org/archive.tar.gz"  # pak's name=ref form
+    s3 = parse_submission(raw(a={"language": "r", "code": "rlang::abort", "packages": [named]}))
+    assert s3.a.inferred == ()
 
 
 def test_data_source_exactly_one():
-    for d in ({}, {"generator": "panel/v1", "dataset": "nist/longley"}):
+    for d in ({}, {"generator": "panel/v1", "csv": "x.csv"}):
         with pytest.raises(SubmissionError):
             parse_submission(raw(data=d))
 
@@ -198,19 +201,23 @@ def test_python_version_rejects_anything_else(version):
     assert any("[a].python" in p and "3.12" in p for p in ei.value.problems)
 
 
-def test_r_version_needs_a_managed_side():
-    # an existing interpreter runs as is: it can't be given another R version
-    side = {"language": "r", "code": "function(data) 1", "r": "4.4", "environment": "current"}
+@pytest.mark.parametrize(("key", "version"), [("r", "4.4"), ("python", "3.12")])
+def test_a_version_needs_a_managed_side(key, version):
+    # an existing interpreter runs as is: it can't be given another version
+    side = {"language": key, "code": "x", key: version, "environment": "current"}
     with pytest.raises(SubmissionError) as ei:
         parse_submission(raw(a=side))
-    assert any("[a].r" in p and "environment" in p for p in ei.value.problems)
+    assert any(f"[a].{key}" in p and "environment" in p for p in ei.value.problems)
 
 
-def test_r_version_applies_to_r_sides_only():
-    side = {"language": "python", "code": "def run(data):\n    return 1", "r": "4.4"}
+@pytest.mark.parametrize(
+    ("language", "key", "version"), [("python", "r", "4.4"), ("r", "python", "3.12")]
+)
+def test_a_version_applies_to_its_own_language_only(language, key, version):
+    side = {"language": language, "code": "x", key: version}
     with pytest.raises(SubmissionError) as ei:
         parse_submission(raw(b=side))
-    assert any("[b].r" in p and "R sides only" in p for p in ei.value.problems)
+    assert any(f"[b].{key} applies to" in p for p in ei.value.problems)
 
 
 @pytest.mark.parametrize("seed", [-1, 2**31])

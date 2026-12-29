@@ -25,35 +25,6 @@ def test_materialize_generator(tmp_path):
     assert m.info["kind"] == "generator" and m.info["id"] == "cross_section/v1"
     assert m.info["seed"] == 3
     assert m.info["nrows"] == 200 and m.info["ncols"] == len(m.frame.columns)
-    assert m.certified is None  # only a dataset has certified values
-
-
-def test_longley_certified(tmp_path):
-    m = materialize(
-        DataSpec(kind="dataset", source="nist/longley"), 5, cache=tmp_path, max_rows=100
-    )
-    assert m.frame.nrows == 16
-    assert len(m.frame.columns) == 7
-    cert = m.certified
-    assert cert is not None
-    terms = cert.column("term")
-    assert terms.labels is not None
-    names = [terms.labels[c] for c in terms.values]
-    assert names == ["intercept"] + [f"x{i}" for i in range(1, 7)]
-    assert cert.column("value").values[0] == -3482258.63459582
-    assert cert.column("std_error").values[0] == 890420.383607373
-
-
-def test_filip_loads(tmp_path):
-    m = materialize(DataSpec(kind="dataset", source="nist/filip"), 1, cache=tmp_path, max_rows=100)
-    assert m.frame.nrows == 82
-    assert [c.name for c in m.frame.columns] == ["y", "x"]
-    assert m.certified is not None and m.certified.nrows == 11
-
-
-def test_unknown_dataset(tmp_path):
-    with pytest.raises(ValueError, match="unknown dataset"):
-        materialize(DataSpec(kind="dataset", source="nist/nope"), 1, cache=tmp_path, max_rows=10)
 
 
 def test_csv_type_inference():
@@ -121,6 +92,11 @@ def test_csv_one_column_missing_row():
     a = f.column("a")
     assert f.nrows == 3
     assert a.mask is not None and a.mask.tolist() == [False, True, False]
+
+
+def test_csv_cell_over_the_parsers_limit_is_a_data_problem():
+    with pytest.raises(ValueError, match="CSV line 2: field larger than field limit"):
+        load_csv("a\n" + "x" * 200_000 + "\n")
 
 
 def test_csv_blank_line_multi_column_raises():
@@ -241,7 +217,7 @@ def test_csv_info_keeps_only_the_basename(tmp_path):
     csv.parent.mkdir()
     csv.write_bytes(b"a,b\n1,x\n2,y\n")
     m = materialize(DataSpec(kind="csv", source=str(csv)), 999, cache=tmp_path, max_rows=10)
-    assert m.frame.nrows == 2 and m.certified is None and m.info["kind"] == "csv"
+    assert m.frame.nrows == 2 and m.info["kind"] == "csv"
     assert m.info["id"] == "d.csv"
     assert m.info["file_sha256"] == "sha256:" + hashlib.sha256(csv.read_bytes()).hexdigest()
     assert str(tmp_path) not in str(m.info) and tmp_path.as_posix() not in str(m.info)

@@ -25,7 +25,7 @@ from datetime import UTC, date, datetime
 from functools import lru_cache
 from typing import Any
 
-from ..submission import CODELOAD, Side, side_is_pinned
+from ..submission import Side, exact_version, side_is_pinned
 from .common import InfraError, InstallError
 
 DEFAULT_PYTHON = "3.13"
@@ -49,12 +49,6 @@ OLDEST_R = (3, 6, 0)
 TIMEOUT_S = 30
 # crandb sits behind Cloudflare, which rejects urllib's default "Python-urllib/x.y".
 USER_AGENT = "release-date-lookup/1.0"
-
-_PY_EQ = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*==\s*([^\s;,]+)")
-_PY_GITHUB = re.compile(r"github\.com[/:]([\w.-]+)/([\w.-]+?)(?:\.git)?@([0-9a-f]{40})\b")
-_SHA = re.compile(r"[0-9a-f]{40}")
-_GITHUB_PATH = re.compile(r"^[\w.-]+/[\w.-]+(/.*)?$")  # owner/repo[/subdir]
-_GITHUB_URL = re.compile(r"^https?://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
 
 
 class _NotFound(Exception):
@@ -168,46 +162,20 @@ def github_commit_date(owner: str, repo: str, sha: str) -> date:
 # ---------------------------------------------------------------- pinned sides
 
 
-def _python_ref_date(ref: str) -> date | None:
-    m = _PY_EQ.match(ref)
-    if m and "*" not in m.group(2):
-        return pypi_release_date(m.group(1), m.group(2))
-    m = _PY_GITHUB.search(ref) or CODELOAD.search(ref)
-    if m:
-        return github_commit_date(m.group(1), m.group(2), m.group(3))
-    _warn(f"cannot find a date for {ref!r}; it does not count towards the as-of date")
-    return None
-
-
-def _r_ref_date(ref: str) -> date | None:
-    """Dates CRAN versions and GitHub commits (``owner/repo@sha``, ``github::``,
-    ``git::https://github.com/...@sha``, codeload tarballs). Other hosts are unknown."""
-    ref = re.sub(r"^[A-Za-z0-9.]+=", "", ref.strip())  # pak's "name=ref" form
-    m = CODELOAD.search(ref)
-    if m:
-        return github_commit_date(m.group(1), m.group(2), m.group(3))
-    kind, _, rest = ref.rpartition("::")
-    body, _, at = rest.rpartition("@")
-    kind = kind.lower()
-    if body and at:
-        if kind in ("", "github") and "://" not in body and _GITHUB_PATH.match(body):
-            owner, repo = body.split("/")[:2]
-            return github_commit_date(owner, repo, at)
-        if kind == "git" and (g := _GITHUB_URL.match(body)):
-            return github_commit_date(g.group(1), g.group(2), at)
-        if kind in ("", "cran", "standard") and "/" not in body and not _SHA.fullmatch(at):
-            return cran_release_date(body, at)
-    _warn(f"cannot find a date for {ref!r}; it does not count towards the as-of date")
-    return None
+def _pin_date(source: str, name: str, version: str) -> date:
+    if source == "github":
+        owner, repo = name.split("/")
+        return github_commit_date(owner, repo, version)
+    return (pypi_release_date if source == "pypi" else cran_release_date)(name, version)
 
 
 def side_as_of(side: Side) -> date | None:
-    """None unless the side is pinned; otherwise the newest date among its pinned refs."""
+    """The newest release or commit date among the refs of a pinned side, every one of which
+    has a date (``submission.exact_version``); None for a side that is not pinned."""
     if not side_is_pinned(side):
         return None
-    get = _python_ref_date if side.language == "python" else _r_ref_date
-    dates = [d for ref in side.packages if (d := get(ref)) is not None]
-    return max(dates, default=None)
+    pins = [exact_version(ref, side.language) for ref in side.packages]
+    return max(_pin_date(*pin) for pin in pins if pin is not None)
 
 
 # ---------------------------------------------------------------- the Python version
@@ -264,10 +232,9 @@ def _release_files(name: str, version: str, d: date | None) -> list[str] | None:
     return files or None
 
 
-def python_choice(requirements: Iterable[str], d: date | None) -> tuple[str, bool]:
+def python_choice(requirements: Iterable[str], d: date | None) -> str:
     """The newest Python, among those released by ``d``, for which every ``==`` pin has a
-    usable wheel (or is pure) in its PyPI files uploaded by ``d``; and whether it fell back
-    to the default.
+    usable wheel (or is pure) in its PyPI files uploaded by ``d``.
 
     Without ``==`` pins, or if no version qualifies, or if PyPI can't be reached, the
     default is ``"3.13"`` (the newest version released by ``d`` when ``d`` is older).
@@ -275,13 +242,10 @@ def python_choice(requirements: Iterable[str], d: date | None) -> tuple[str, boo
     candidates = [v for v in PYTHON_VERSIONS if d is None or PYTHON_RELEASES[v] <= d]
     candidates = candidates or [PYTHON_VERSIONS[-1]]
     default = next((v for v in candidates if _vkey(v) <= _vkey(DEFAULT_PYTHON)), candidates[-1])
-    pins = []
-    for req in requirements:
-        m = _PY_EQ.match(req)
-        if m and "*" not in m.group(2):
-            pins.append((m.group(1), m.group(2)))
+    exact = [exact_version(req, "python") for req in requirements]
+    pins = [pin[1:] for pin in exact if pin is not None and pin[0] == "pypi"]
     if not pins:
-        return default, False
+        return default
     releases = []
     try:
         for name, version in pins:
@@ -290,16 +254,16 @@ def python_choice(requirements: Iterable[str], d: date | None) -> tuple[str, boo
                 releases.append(files)
     except InfraError as exc:
         _warn(f"cannot check wheels on PyPI ({exc}); using Python {default}")
-        return default, True
+        return default
     for v in candidates:
         if all(_qualifies(files, v) for files in releases):
-            return v, False
+            return v
     pinned = ", ".join(f"{n}=={v}" for n, v in pins)
     _warn(
         f"no Python version in {', '.join(candidates)} has wheels for all of {pinned}; "
         f"using Python {default}"
     )
-    return default, True
+    return default
 
 
 # ---------------------------------------------------------------- the R version

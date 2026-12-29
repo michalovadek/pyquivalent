@@ -6,11 +6,10 @@ A record and its environment manifests are published, so they never hold a local
   install, a ``file://`` URL from ``uv pip freeze``, an R ``RemoteUrl`` that is a path)
   is recorded as ``"source": "local"`` with only its ``basename``. Credentials in a
   remote URL are replaced by ``***``.
-- **Manifests.** ``publish_manifest`` drops the volatile keys (interpreter and cache
-  paths), reduces package sources as above, the requested refs as in the submission
-  (``public_ref``) and threadpoolctl's library paths to file names, then passes every
-  string through the run's ``Scrubber``. The published hash is
-  the hash of this published manifest, so equal environments share one file.
+- **Manifests.** ``publish_manifest`` reduces package sources as above, the requested refs
+  as in the submission (``public_ref``) and threadpoolctl's library paths to file names,
+  then passes every string through the run's ``Scrubber``. The published hash is the hash
+  of this published manifest, so equal environments share one file.
 - **The submission.** ``public_submission`` keeps only the basename of a local CSV file
   and of an environment path (``"current"`` stays), publishes a requested local package
   ref as ``"<name> (local)"``, and hides URL credentials (``redact``: the user
@@ -22,7 +21,7 @@ from __future__ import annotations
 import copy
 import re
 import urllib.parse
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 LOCAL = "local"
@@ -125,14 +124,10 @@ def _scrub_all(obj: Any, scrub: Callable[[str], str | None]) -> Any:
 
 
 def publish_manifest(
-    manifest: Mapping[str, Any],
-    scrub: Callable[[str], str | None],
-    *,
-    drop: Iterable[str] = (),
+    manifest: Mapping[str, Any], scrub: Callable[[str], str | None]
 ) -> dict[str, Any]:
     """The manifest as published (see the module docstring); ``manifest`` is unchanged."""
-    dropped = set(drop)
-    out = {k: copy.deepcopy(v) for k, v in manifest.items() if k not in dropped}
+    out = copy.deepcopy(dict(manifest))
     out["packages"] = [_package(p) for p in out.get("packages") or []]
     if isinstance(out.get("requested"), list):
         lang = str(out.get("language") or "")

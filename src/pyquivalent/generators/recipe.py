@@ -33,7 +33,6 @@ class RecipeError(ValueError):
 @dataclass(frozen=True)
 class Generated:
     frame: Frame  # name "data"
-    truth: Frame  # name "truth": columns term (string), value (float64)
     params: dict  # fully defaulted recipe
 
 
@@ -231,10 +230,10 @@ def validate(generator: str, params: Any) -> dict[str, Any]:
     oc = _map(raw["outcome"], "outcome", ("model", "coef", "intercept", "offset"))
     # Merge key by key: a partial outcome keeps the default coef/intercept it omits.
     oc = {**base["outcome"], **oc}
-    model = oc.get("model", "linear")
+    model = oc["model"]
     if model not in _MODELS:
         raise RecipeError(f"outcome.model: unknown model {model!r}; choose from {_MODELS}")
-    coef = oc.get("coef", {})
+    coef = oc["coef"]
     if not isinstance(coef, Mapping):
         raise RecipeError(f"outcome.coef must be a mapping, got {coef!r}")
     ocoef: dict[str, Any] = {}

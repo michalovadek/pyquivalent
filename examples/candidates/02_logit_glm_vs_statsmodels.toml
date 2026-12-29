@@ -1,6 +1,7 @@
 # Expected: both converge quadratically, but R's glm stops on a relative deviance change
-# below 1e-8, so its estimates carry an error of about 1e-8 to 1e-10: 8 to 12 digits on
-# estimates and standard errors.
+# below 1e-8, so its estimates carry an error of about 1e-8 to 1e-10: 8 to 12 digits.
+# summary.glm takes its standard errors from the last iteration's weights, computed at the
+# previous estimates, so they agree to only 5 to 6 digits.
 title = "Logit: R glm vs statsmodels"
 description = "Logistic regression coefficients and standard errors."
 

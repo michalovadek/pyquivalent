@@ -9,9 +9,9 @@
 #   Rscript harness.R describe <out.json>
 #
 # job.R is one R expression: list(code_file =, data_dir =, echo_dir =, write_echo =,
-# stochastic =, seed =). The protocol is the Python harness's (harness.py), with "lang": "r",
-# except that the engine sends each command as one R literal, list(cmd = "call", n = 3L,
-# save = "..."), since base R has no JSON parser; events are JSON.
+# stochastic =, seed =). The protocol is the one described in harness.py, except that the
+# engine sends each command as one R literal, list(cmd = "call", n = 3L, save = "..."),
+# since base R has no JSON parser; events are JSON.
 #
 # Channels. Protocol lines are written through the stdout() connection captured at
 # startup, before any sink: "@@PYQ@@ " + pure-ASCII JSON (non-ASCII as \uXXXX escapes,
@@ -32,14 +32,13 @@
 #   each load or call.
 # - on Windows, R's stdout is in text mode, so protocol lines end in CRLF.
 #
-# Timing. Wall time is Sys.time() and CPU time is proc.time() (self + child), around the k
-# calls only. R 4.x can return deferred ALTREP strings (as.character() on numbers formats
-# lazily), so right after each call the harness walks the result (list elements, data.frame
-# columns, names, row names, dimnames, factor levels) and calls anyNA() on each character
-# vector. That forces the deferred work into the timed loop; on strings that already exist
-# the walk costs about 0.5 ms per 1M (about 5 ms per 1M for once-deferred ones). The walker
-# is warmed up at startup, so its JIT compilation is not timed. Set-up (copies, gc),
-# conversion and writes are untimed.
+# Timing. Wall time is Sys.time() around the k calls only. R 4.x can return deferred ALTREP
+# strings (as.character() on numbers formats lazily), so right after each call the harness
+# walks the result (list elements, data.frame columns, names, row names, dimnames, factor
+# levels) and calls anyNA() on each character vector. That forces the deferred work into the
+# timed loop; on strings that already exist the walk costs about 0.5 ms per 1M (about 5 ms
+# per 1M for once-deferred ones). The walker is warmed up at startup, so its JIT compilation
+# is not timed. Set-up (copies, gc), conversion and writes are untimed.
 #
 # Data loading: a base data.frame with automatic row names. float64 -> double, int32 ->
 # integer, bool -> logical, category -> factor with the manifest's levels in order
@@ -232,7 +231,6 @@ json_escape <- function(x) {
 
 json_atoms <- function(x) {
   if (!length(x)) return(character(0))  # paste0() would recycle an empty vector to ""
-  if (is.factor(x)) x <- as.character(x)
   if (is.logical(x)) {
     out <- ifelse(x, "true", "false")
   } else if (is.integer(x)) {
@@ -248,6 +246,7 @@ json_atoms <- function(x) {
   out
 }
 
+# A list that is not a json_array is an object: it has names and at least one element.
 to_json <- function(x) {
   if (is.null(x)) return("null")
   if (inherits(x, "json_array")) {
@@ -256,13 +255,8 @@ to_json <- function(x) {
     return(paste0("[", paste(items, collapse = ","), "]"))
   }
   if (is.list(x)) {
-    keys <- names(x)
-    if (is.null(keys)) {
-      return(paste0("[", paste(vapply(x, to_json, ""), collapse = ","), "]"))
-    }
-    if (!length(x)) return("{}")
     parts <- vapply(x, to_json, "", USE.NAMES = FALSE)
-    return(paste0("{", paste0("\"", json_escape(keys), "\":", parts, collapse = ","), "}"))
+    return(paste0("{", paste0("\"", json_escape(names(x)), "\":", parts, collapse = ","), "}"))
   }
   atoms <- json_atoms(x)
   if (length(atoms) == 1L) atoms else paste0("[", paste(atoms, collapse = ","), "]")
@@ -630,8 +624,6 @@ write_tables <- function(tables, dir) {
 
 # ---------------------------------------------------------------- run: the session
 
-cpu_seconds <- function(p) sum(as.double(p)[c(1L, 2L, 4L, 5L)], na.rm = TRUE)  # self + child
-
 # Forces deferred (ALTREP) strings in a result, inside the timed loop: anyNA() on every
 # character vector reachable as a list element (two levels: a named list of data.frames),
 # a data.frame column, names, row names, dimnames or factor levels. attr() and
@@ -657,25 +649,21 @@ force_strings <- function(x, depth = 0L) {
   invisible(NULL)
 }
 
-wall_clock <- function() as.double(Sys.time())
-
-cpu_clock <- function() cpu_seconds(proc.time())
-
 elapsed_ns <- function(t0, t1) round((as.double(t1) - as.double(t0)) * 1e9)
 
-# Minimum positive delta between consecutive reads (keeps reading until one tick, cap 2 s).
-resolution_ns <- function(clock, reads = 1000L, limit = 2) {
+# The smallest positive step between consecutive clock reads: at least 1000 reads, then on
+# until the clock ticks, for at most 2 s.
+timer_resolution_ns <- function() {
   best <- 0
-  prev <- clock()
+  start <- prev <- as.double(Sys.time())
   count <- 0L
-  start <- wall_clock()
   repeat {
-    cur <- clock()
+    cur <- as.double(Sys.time())
     delta <- cur - prev
     if (delta > 0 && (best == 0 || delta < best)) best <- delta
     prev <- cur
     count <- count + 1L
-    if (count >= reads && (best > 0 || wall_clock() - start > limit)) break
+    if (count >= 1000L && (best > 0 || cur - start > 2)) break
   }
   round(best * 1e9)
 }
@@ -721,8 +709,7 @@ load_code <- function(path) {
 }
 
 start_session <- function(job_path) {
-  wall_res <- resolution_ns(wall_clock)
-  cpu_res <- resolution_ns(cpu_clock)
+  resolution_ns <- timer_resolution_ns()
   job <- eval_file(job_path)  # written by the engine
   s <- new.env(parent = emptyenv())
   s$stochastic <- job[["stochastic"]]
@@ -761,9 +748,7 @@ start_session <- function(job_path) {
   for (i in 1:2) force_strings(warm)
   s$ready <- list(
     event = "ready",
-    lang = "r",
-    lang_version = paste(R.version$major, R.version$minor, sep = "."),
-    timer_resolution_ns = list(wall = wall_res, cpu = cpu_res),
+    timer_resolution_ns = resolution_ns,
     data_load_ns = data_load_ns,
     code_load_ns = code_load_ns)
   s
@@ -831,29 +816,23 @@ session_call <- function(s, cmd) {
   thunk <- if (s$stochastic) {
     function() {
       w0 <- Sys.time()
-      c0 <- proc.time()
       for (data in copies) {
         set.seed(seed)
         result <- fn(data)
         force_strings(result)  # deferred ALTREP strings are built inside the timing
       }
-      c1 <- proc.time()
       w1 <- Sys.time()
-      list(result = result, wall = elapsed_ns(w0, w1),
-           cpu = round((cpu_seconds(c1) - cpu_seconds(c0)) * 1e9))
+      list(result = result, wall = elapsed_ns(w0, w1))
     }
   } else {
     function() {
       w0 <- Sys.time()
-      c0 <- proc.time()
       for (data in copies) {
         result <- fn(data)
         force_strings(result)  # deferred ALTREP strings are built inside the timing
       }
-      c1 <- proc.time()
       w1 <- Sys.time()
-      list(result = result, wall = elapsed_ns(w0, w1),
-           cpu = round((cpu_seconds(c1) - cpu_seconds(c0)) * 1e9))
+      list(result = result, wall = elapsed_ns(w0, w1))
     }
   }
   timed <- with_diverted(guarded(noting_warnings(s, thunk)))
@@ -909,10 +888,9 @@ session_call <- function(s, cmd) {
     s$variants <- s$variants + 1L  # counted only once the write has succeeded
     variant_dir <- target
   }
-  list(event = "result", n = n, wall_ns = timed$wall, cpu_ns = timed$cpu,
-       extract_ns = extract_ns, same_as_first = same, variant_dir = variant_dir,
-       modified_input = modified, warnings = json_array(take_warnings(s)),
-       warnings_capped = s$warnings_capped)
+  list(event = "result", wall_ns = timed$wall, extract_ns = extract_ns,
+       same_as_first = same, variant_dir = variant_dir, modified_input = modified,
+       warnings = json_array(take_warnings(s)), warnings_capped = s$warnings_capped)
 }
 
 cmd_run <- function(job_path) {
@@ -984,7 +962,7 @@ packages_info <- function() {
   out
 }
 
-nonempty <- function(x) is.character(x) && length(x) == 1L && !is.na(x) && nzchar(x)
+nonempty <- function(x) is_string(x) && nzchar(x)
 
 # The BLAS or LAPACK library in use, never "": sessionInfo() names an external library;
 # when it gives "" (R's own Rblas/Rlapack, as on Windows) and extSoftVersion() and
@@ -1008,8 +986,7 @@ cmd_describe <- function(out_path) {
   description <- list(
     lang_version = paste(R.version$major, R.version$minor, sep = "."),
     platform = platform,
-    blas = list(library = linear_algebra(info$BLAS, external, "R internal BLAS (reference)"),
-                version = ext_blas),
+    blas = list(library = linear_algebra(info$BLAS, external, "R internal BLAS (reference)")),
     lapack = list(library = linear_algebra(la_library, list(ext_blas, info$LAPACK),
                                            "R internal LAPACK (reference)"),
                   version = or_null(La_version())),

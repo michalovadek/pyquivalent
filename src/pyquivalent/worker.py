@@ -1,17 +1,18 @@
 """Run one side (R or Python) as a harness subprocess and drive it over JSON lines.
 
-The harness protocol is documented in ``harness/harness.py`` and ``harness/harness.R``.
+The harness protocol is documented in ``harness/harness.py`` (``harness/harness.R`` says
+where it differs).
 A worker starts the harness, waits for ``ready``, sends ``call`` commands, collects
 results, enforces timeouts, kills the whole process tree when needed and captures all
 user output (stderr and non-protocol stdout) to a log capped at 1 MB.
 
 The ``job`` mapping given to :class:`Worker` holds ``code`` (the user's source text),
-``data_dir``, ``echo_dir``, ``stochastic`` and ``seed`` (an int in ``[0, 2**31 - 1]``,
-because R cannot take larger seeds), optionally ``data_bytes`` (the size of the data's
-pyq-frame files, which bounds the batch size: ``batch_cap``) and, for Python sides,
-``frame`` (``"pandas"`` or ``"polars"``). The worker writes the code to ``code.py`` or
-``code.R`` in its workdir (UTF-8) and the harness job file to ``job.json`` (Python) or
-``job.R`` (R).
+``data_dir``, ``echo_dir``, ``stochastic`` and ``seed``, optionally ``write_echo`` (whether
+the process writes its input echo to ``echo_dir``; true by default) and ``data_bytes`` (the
+size of the data's pyq-frame files, which bounds the batch size: ``batch_cap``) and, for
+Python sides, ``frame`` (``"pandas"`` or ``"polars"``). The worker writes the code to
+``code.py`` or ``code.R`` in its workdir (UTF-8) and the harness job file to ``job.json``
+(Python) or ``job.R`` (R).
 """
 
 from __future__ import annotations
@@ -41,7 +42,6 @@ from pyquivalent.sandbox import Sandbox
 PREFIX = "@@PYQ@@ "
 LOG_CAP = 1_000_000
 STDERR_TAIL = 4096  # characters of stderr kept for crash messages (see _keep_stderr)
-MAX_SEED = 2**31 - 1
 _EOF = object()
 
 
@@ -50,13 +50,11 @@ class Launch:
     language: Literal["r", "python"]
     executable: Path  # python in the venv, or Rscript
     env: Mapping[str, str]  # full environment for the child
-    cwd: Path
 
 
 @dataclass(frozen=True)
 class Ready:
-    lang_version: str
-    timer_resolution_ns: dict[str, int]
+    timer_resolution_ns: int  # of the wall clock the harness times calls with
     data_load_ns: int
     code_load_ns: int
     startup_ns: int  # measured by the engine: Popen -> ready
@@ -64,9 +62,7 @@ class Ready:
 
 @dataclass(frozen=True)
 class CallResult:
-    n: int
     wall_ns: int
-    cpu_ns: int
     same_as_first: bool
     variant_dir: str | None
     modified_input: bool | None
@@ -118,7 +114,8 @@ def reported_ns(value: object) -> int | None:
 
 
 class WorkerError(Exception):
-    """A load or call error reported by the harness."""
+    """An error the harness reported, in the phase ``load``, ``call``, ``extract`` or
+    ``protocol``."""
 
     def __init__(
         self,
@@ -282,12 +279,6 @@ def batch_cap(data_bytes: int | None, language: str, frame: str | None) -> int |
     return max(1, BATCH_COPY_BYTES // int(data_bytes))
 
 
-def _check_seed(job: Mapping) -> None:
-    seed = job.get("seed")
-    if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= MAX_SEED:
-        raise ValueError(f"seed must be an integer in [0, {MAX_SEED}], got {seed!r}")
-
-
 def _command(launch: Launch, *args: str) -> list[str]:
     """The harness command, before a sandbox wraps it."""
     return [str(launch.executable), str(harness_path(launch.language)), *args]
@@ -347,7 +338,6 @@ class Worker:
         unit: str = "",
         side_writable: Sequence[Path] = (),
     ) -> None:
-        _check_seed(job)
         self.launch = launch
         frame = job.get("frame", "pandas") if launch.language == "python" else None
         self.batch_cap = batch_cap(job.get("data_bytes"), launch.language, frame)
@@ -538,10 +528,8 @@ class Worker:
             self._close()
             raise
         startup = time.perf_counter_ns() - t0
-        res = ev.get("timer_resolution_ns") or {}
         return Ready(
-            lang_version=str(ev.get("lang_version", "")),
-            timer_resolution_ns={str(k): int(v) for k, v in res.items()},
+            timer_resolution_ns=int(ev["timer_resolution_ns"]),
             data_load_ns=int(ev["data_load_ns"]),
             code_load_ns=int(ev["code_load_ns"]),
             startup_ns=startup,
@@ -553,9 +541,7 @@ class Worker:
         ev = self._expect(timeout_s, "call", "result")
         mi = ev.get("modified_input")
         return CallResult(
-            n=int(ev["n"]),
             wall_ns=int(ev["wall_ns"]),
-            cpu_ns=int(ev["cpu_ns"]),
             same_as_first=bool(ev["same_as_first"]),
             variant_dir=ev.get("variant_dir"),
             modified_input=None if mi is None else bool(mi),
@@ -637,14 +623,15 @@ class Worker:
 def describe(
     launch: Launch,
     out: Path,
-    timeout_s: float = 120,
+    timeout_s: float,
     *,
     sandbox: Sandbox | None = None,
     side: str = "a",
     unit: str = "",
 ) -> dict:
     """Run the harness's ``describe`` command (through ``sandbox``, as ``unit`` of
-    ``side``, writing only ``out``'s directory) and return the parsed JSON."""
+    ``side``, running in ``out``'s directory and writing only there) and return the
+    parsed JSON."""
     out = Path(out)
     sb = sandbox if sandbox is not None else Sandbox()
     cmd, env, cwd = sb.command(
@@ -652,7 +639,7 @@ def describe(
         _command(launch, "describe", str(out)),
         launch.env,
         unit=unit,
-        cwd=launch.cwd,
+        cwd=out.parent,
         writable=[out.parent],
     )
     proc = _spawn(cmd, env, cwd, subprocess.DEVNULL)

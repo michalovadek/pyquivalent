@@ -4,16 +4,17 @@ Each stage reads only ``raw/``, so the stages can run in separate processes or o
 separate machines. The layout of a run's ``out_dir``::
 
     raw/
-      run.json             run identity: id, start, trigger, integrity, version
+      run.json             run identity: id, start, trigger, integrity, sandbox, version
       submission.json      the normalised submission
-      envs.json            per side: install status and error, manifest, hash, launch
+      envs.json            per side: install status, error and log tail, threads and, once
+                           installed, manifest, as-of date and launch
       install-<side>.log   installer output
       execute.json         machine, start and finish, limits, speed settings, size dirs
       numba-cache/<side>/  NUMBA_CACHE_DIR, during execution only
       logs/                one log per process: s<size>-<side>-p<pair>.log
       s<size>/
         execute.json       data info, statuses, errors, timings, speed, output paths
-        data/              the input data; certified/ for a certified dataset
+        data/              the input data
         <side>/p<pair>/    one process: job/ (its code and job file, written before it
                            starts) and out/ (echo/, first/, variant_<i>/: the only place
                            it writes, and its working directory)
@@ -44,7 +45,7 @@ from typing import Any
 
 from .config import cache_dir
 from .harness import harness_path
-from .record import TEXT_MAX, truncate
+from .record import truncate
 from .submission import Side, Submission, parse_submission
 from .worker import Launch
 
@@ -96,14 +97,14 @@ def read_side_text(path: Path) -> str:
         return fh.read().decode("utf-8")
 
 
-def tail_of(path: Path, scrub: Callable[[str], str | None] | None = None) -> str | None:
+def tail_of(path: Path, scrub: Callable[[str], str | None]) -> str | None:
     """The end of a text file (``record.TEXT_MAX`` characters), or None if unreadable.
     ``scrub`` is applied to the whole text first, so the cut never splits a hidden path."""
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    return truncate(scrub(text) if scrub is not None else text)
+    return truncate(scrub(text))
 
 
 class Scrubber:
@@ -168,9 +169,9 @@ class Scrubber:
             return text
         return self._re.sub(lambda m: self._names[self._key(m.group(0))], text)
 
-    def tail(self, text: str | None, limit: int = TEXT_MAX) -> str | None:
-        """``text`` scrubbed, then cut to its last ``limit`` characters."""
-        return truncate(self(text), limit)
+    def tail(self, text: str | None) -> str | None:
+        """``text`` scrubbed, then cut to its end (``record.TEXT_MAX`` characters)."""
+        return truncate(self(text))
 
 
 def side_of(sub: Submission, name: str) -> Side:
@@ -193,10 +194,9 @@ def launch_json(launch: Launch) -> dict:
 
 
 def launch_from(j: Mapping[str, Any]) -> Launch:
-    """The launch stored by ``launch_json``, on this process's environment (a ``prefix``
-    stored by pyquivalent before 0.2 is ignored)."""
+    """The launch stored by ``launch_json``, on this process's environment."""
     env = dict(os.environ)
     for key in j["env_unset"]:
         env.pop(key, None)
     env.update(j["env_set"])
-    return Launch(j["language"], Path(j["executable"]), env, Path.cwd())
+    return Launch(j["language"], Path(j["executable"]), env)

@@ -32,7 +32,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from .. import config
 from ..errors import InfraError as InfraError  # re-exported: defined there for data.py
@@ -50,18 +50,17 @@ from ..worker import (
 )
 
 THREAD_VARS = config.THREAD_VARS
-VOLATILE_KEYS = ("managed", "cache_key", "executable", "env_dir")  # not part of env_hash
 KEY_CHARS = 16  # hex digits of the cache key in directory names (Windows path limits)
 COMPLETE = ".pyq-complete"
 STALE_S = 24 * 3600  # leftover temp builds older than this are removed
-TAIL_CHARS = 4000
+# Of an installer's output in an error message. A record keeps the last record.TEXT_MAX
+# (4096) characters of the message, so its first line, which says what failed, stays.
+TAIL_CHARS = 2000
 
 
 @dataclass(frozen=True)
 class Environment:
-    language: Literal["r", "python"]
     launch: Launch
-    managed: bool
     manifest: dict
     as_of: str | None  # ISO date or None
 
@@ -77,8 +76,8 @@ class InstallError(Exception):
 def thread_env(threads: int) -> dict[str, str]:
     """Thread-count variables and ``PYTHONUTF8=1``.
 
-    ``NUMBA_CACHE_DIR`` is left to the caller: a run sets one per side under its own
-    ``raw/`` directory and removes it when execution ends (``pyquivalent.run``).
+    ``NUMBA_CACHE_DIR`` is left to the caller: the execute stage sets one per side
+    (``pyquivalent.execute``).
     """
     if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
         raise ValueError(f"threads must be a whole number of at least 1, got {threads!r}")
@@ -183,17 +182,16 @@ def tail(text: str, n: int = TAIL_CHARS) -> str:
 def install_failure(message: str, log: str) -> InstallError | InfraError:
     """The exception for a failed install: InfraError for network failures, else InstallError."""
     full = f"{message}\n{tail(log)}".rstrip()
-    return InfraError(full, log) if is_network_failure(log) else InstallError(full, log)
+    return InfraError(full) if is_network_failure(log) else InstallError(full, log)
 
 
 # ---------------------------------------------------------------- hashing and dates
 
 
 def env_hash(manifest: Mapping[str, Any]) -> str:
-    """``sha256:`` of the canonical manifest JSON, without paths, ``managed`` and the key."""
-    stable = {k: v for k, v in manifest.items() if k not in VOLATILE_KEYS}
+    """``sha256:`` of the canonical manifest JSON."""
     blob = json.dumps(
-        stable, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+        manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
     )
     return "sha256:" + hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
@@ -214,15 +212,10 @@ def manifest(
     implementation: Any,
     packages: list[dict],
     requested: list[str],
-    managed: bool,
     threads: int,
-    executable: Path,
     resolved_python: str | None = None,
     repos: str | None = None,
     as_of: date | None = None,
-    env_dir: Path | None = None,
-    key: str | None = None,
-    resolved_python_fallback: bool = False,
     resolved_r: str | None = None,
     resolved_r_fallback: bool = False,
 ) -> dict:
@@ -238,21 +231,12 @@ def manifest(
         "packages": packages,
         "requested": requested,
         "resolved_python": resolved_python,
-        "resolved_python_fallback": resolved_python_fallback,
         "resolved_r": resolved_r,  # the R version a side wanted (its r, or the as-of release)
         "resolved_r_fallback": resolved_r_fallback,  # wanted, but another R ran
         "repos": repos,
         "as_of": as_of.isoformat() if as_of else None,
-        "managed": managed,
         "threads_env": dict.fromkeys(THREAD_VARS, str(threads)),
-        "executable": str(executable),
-        "env_dir": str(env_dir) if env_dir else None,
-        "cache_key": f"sha256:{key}" if key else None,
     }
-
-
-def environment(language: Literal["r", "python"], launch: Launch, m: dict) -> Environment:
-    return Environment(language, launch, bool(m["managed"]), m, m["as_of"])
 
 
 @dataclass(frozen=True)
@@ -352,7 +336,8 @@ def _describe(launch: Launch, out: Path, timeout_s: float, kw: dict[str, Any]) -
         raise InfraError(f"describing the environment timed out: {exc}") from exc
     except WorkerCrashed as exc:
         raise InstallError(
-            f"the environment at {launch.executable} does not start:\n{exc}", exc.stderr_tail
+            f"the environment at {launch.executable} does not start:\n{tail(str(exc))}",
+            exc.stderr_tail,
         ) from exc
     except (OSError, ValueError) as exc:
         raise InstallError(

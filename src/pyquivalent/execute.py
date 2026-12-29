@@ -1,6 +1,6 @@
 """The execute stage: materialise the data, run both sides, keep what they produced.
 
-For each size, in ascending order (datasets and CSV files ignore the size and run once),
+For each size, in ascending order (a CSV file ignores the size and runs once),
 the data is written to ``raw/s<size>/data`` and ``timing.measure`` runs both sides with a
 budget of ``2 x side_budget_s``. Input echoes, first outputs and variants stay under
 ``raw/s<size>/<side>/p<pair>/``, and ``raw/s<size>/execute.json`` lists them with the
@@ -47,7 +47,7 @@ from typing import Any
 from . import record
 from .config import Limits, SpeedSettings, cache_dir
 from .data import DataTooLarge, Materialized, materialize
-from .envs import InfraError, InstallError, common
+from .envs import common
 from .frame import write_frame
 from .machine import machine_info
 from .raw import (
@@ -88,7 +88,7 @@ class _Proc:
     ready: Ready | None = None
     first: CallResult | None = None
     same: bool = True
-    variants: list[str] = field(default_factory=list)  # directory names under dir
+    variants: list[str] = field(default_factory=list)  # directory names under dir/out
     warnings: list[str] = field(default_factory=list)  # distinct, in order, MAX_WARNINGS
     warnings_capped: bool = False
     seconds: float = 0.0  # how long the process spent starting and in calls
@@ -156,7 +156,7 @@ def _classify(
         status, kind = "timeout", "timeout"
     elif isinstance(exc, WorkerCrashed):
         status, kind = "crashed", "crashed"
-    else:  # the worker could not be created or started (bad seed, missing executable)
+    else:  # the worker could not be created or started (a missing executable)
         status, kind = ("load_error" if phase == "load" else "call_error"), type(exc).__name__
     return status, {
         "phase": phase,
@@ -169,7 +169,7 @@ def _classify(
 def _data_error(exc: BaseException) -> dict:
     """The kind of a data problem: ``input_too_large`` (over ``max_rows``, or a download
     over its limit), ``could_not_fetch_source`` (a file or URL that could not be read) or
-    ``data_invalid`` (malformed CSV, a bad recipe, a failed data script)."""
+    ``data_invalid`` (malformed CSV, a bad recipe)."""
     if isinstance(exc, DataTooLarge):
         kind = "input_too_large"
     elif isinstance(exc, OSError):
@@ -239,7 +239,7 @@ class _Execution:
         return path.relative_to(self.out_dir).as_posix()
 
     def plan(self) -> list[int | None]:
-        if self.sub.data.kind in ("dataset", "csv"):
+        if self.sub.data.kind == "csv":
             return [None]  # the size is ignored: run once
         sizes: list[int | None] = [*sorted(set(self.sub.data.sizes))]
         return sizes
@@ -249,9 +249,7 @@ class _Execution:
             mat = materialize(
                 self.sub.data, size or 0, cache=cache_dir(), max_rows=self.limits.max_rows
             )
-        except InfraError:
-            raise
-        except (OSError, ValueError, RuntimeError, InstallError) as exc:
+        except (OSError, ValueError) as exc:
             err = _data_error(exc)
             return None, {**err, "message": self.scrub.tail(err["message"])}
         return mat, None
@@ -369,13 +367,11 @@ class _Execution:
         echo, first = out / "echo", out / "first"
         return {
             "pair": p.pair,
-            "lang_version": r.lang_version if r else None,
-            "timer_resolution_ns": dict(r.timer_resolution_ns) if r else None,
+            "timer_resolution_ns": r.timer_resolution_ns if r else None,
             "startup_ns": r.startup_ns if r else None,
             "data_load_ns": r.data_load_ns if r else None,
             "code_load_ns": r.code_load_ns if r else None,
             "first_call_ns": f.wall_ns if f else None,
-            "first_cpu_ns": f.cpu_ns if f else None,
             "extract_ns": f.extract_ns if f else None,
             "modified_input": f.modified_input if f else None,
             # scrubbed like error messages, then cut again (a replacement can be longer)
@@ -406,15 +402,12 @@ class _Execution:
             elif mat is None:
                 st.status[s], st.reason[s] = "not_run", "data_error"
         runnable = [s for s in SIDES if s not in st.status]
-        data_rel = cert_rel = None
+        data_rel = None
         speed = None
         if mat is not None and runnable:
-            write_frame(mat.frame, st.dir / "data")  # always re-written: adds manifest.R
+            write_frame(mat.frame, st.dir / "data")
             data_rel = self.rel(st.dir / "data")
             st.data_bytes = mat.frame.nbytes
-            if mat.certified is not None:
-                write_frame(mat.certified, st.dir / "certified")
-                cert_rel = self.rel(st.dir / "certified")
         if len(runnable) == 2:
             speed = self.measure(st, label)
         elif runnable:
@@ -430,7 +423,6 @@ class _Execution:
             "data": mat.info if mat else None,
             "data_error": data_error,
             "data_dir": data_rel,
-            "certified_dir": cert_rel,
             "speed": speed,
             "sides": {
                 s: {
@@ -452,15 +444,15 @@ def execute_stage(
     *,
     limits: Limits,
     speed: SpeedSettings,
-    sandbox: Sandbox | None = None,
+    sandbox: Sandbox,
 ) -> None:
     """Run every size of the submission in ``out_dir/raw`` (after the install stage), each
-    side process through ``sandbox`` (default: none)."""
+    side process through ``sandbox``."""
     raw = out_dir / "raw"
     sub = load_submission(raw)
     envs = read_json(raw / "envs.json")
     started = now()
-    ex = _Execution(out_dir, sub, envs, limits, speed, sandbox or Sandbox())
+    ex = _Execution(out_dir, sub, envs, limits, speed, sandbox)
     names: list[str] = []
     try:
         for size in ex.plan():

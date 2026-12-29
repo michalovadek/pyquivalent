@@ -1,0 +1,32 @@
+# NIST Filip: a degree-10 polynomial, the hardest NIST linear regression, against its
+# certified values. Expected: R's lm, at its default tolerance, finds the design
+# rank-deficient and returns NA for at least one term, so a value cannot be compared; the
+# others are far from the certified ones.
+# Data and values: https://www.itl.nist.gov/div898/strd/lls/data/Filip.shtml
+title = "NIST Filip: R lm vs the certified values"
+description = "A degree-10 polynomial fit on the NIST Filip data."
+
+[a]
+language = "r"
+code = '''
+function(data) {
+  co <- coef(lm(y ~ poly(x, 10, raw = TRUE), data))
+  names(co) <- c("(Intercept)", paste0("x", 1:10))
+  co
+}
+'''
+
+[b]
+language = "r"
+code = '''
+certified <- c(
+  -1467.48961422980, -2772.17959193342, -2316.37108160893, -1127.97394098372,
+  -354.478233703349, -75.1242017393757, -10.8753180355343, -1.06221498588947,
+  -0.0670191154593408, -0.00246781078275479, -0.0000402962525080404
+)
+names(certified) <- c("(Intercept)", paste0("x", 1:10))
+function(data) certified
+'''
+
+[data]
+csv = "../data/nist_filip.csv"

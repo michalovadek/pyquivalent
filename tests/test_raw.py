@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from pyquivalent.raw import drop_links, launch_json, read_side_text
+from pyquivalent.raw import drop_links, launch_from, launch_json, read_side_text
 from pyquivalent.worker import Launch
 
 posix = pytest.mark.skipif(sys.platform == "win32", reason="symlinks and FIFOs: POSIX")
@@ -54,7 +54,7 @@ def test_read_side_text_reads_a_file(tmp_path: Path) -> None:
     assert read_side_text(path) == '{"x": "ü"}'
 
 
-def test_launch_json_has_no_prefix(tmp_path: Path) -> None:
-    launch = Launch("python", Path(sys.executable), dict(os.environ, X_PYQ="1"), tmp_path)
+def test_a_launch_is_stored_as_its_difference_from_the_environment() -> None:
+    launch = Launch("python", Path(sys.executable), dict(os.environ, X_PYQ="1"))
     j = launch_json(launch)
-    assert "prefix" not in j and j["env_set"] == {"X_PYQ": "1"}
+    assert j["env_set"] == {"X_PYQ": "1"} and launch_from(j) == launch

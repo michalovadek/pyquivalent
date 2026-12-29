@@ -8,12 +8,12 @@ from datetime import date
 import pytest
 
 from pyquivalent.envs import InfraError, InstallError, asof
-from pyquivalent.submission import Side
+from pyquivalent.submission import Side, ref_pinned
 
 
 def _side(language: str, packages=(), inferred=()) -> Side:
     return Side(
-        language=language,  # type: ignore[arg-type]
+        language=language,
         code="x",
         packages=tuple(packages),
         inferred=tuple(inferred),
@@ -39,6 +39,25 @@ def test_side_as_of_unpinned_is_none(offline):
     assert asof.side_as_of(_side("python", ["numpy==2.0.0"], inferred=["scipy"])) is None
     assert asof.side_as_of(_side("r", ["fixest"])) is None
     assert asof.side_as_of(_side("r", ["fixest@0.11.2"], inferred=["data.table"])) is None
+
+
+@pytest.mark.parametrize(
+    ("language", "ref"),
+    [
+        ("python", "numpy==2.*"),
+        ("python", 'numpy; python_version == "3.12"'),
+        ("python", f"pkg @ git+https://gitlab.com/own/repo@{'a' * 40}"),
+        ("python", "pkg @ https://codeload.github.com/own/repo/tar.gz/main"),
+        ("r", "bioc::X@1.0"),
+        ("r", "own/repo@main"),
+        ("r", f"gitlab::own/repo@{'a' * 40}"),
+        ("r", f"git::https://gitlab.com/own/repo@{'a' * 40}"),
+    ],
+)
+def test_a_ref_without_a_dated_version_is_not_pinned(offline, language, ref):
+    assert not ref_pinned(ref, language)
+    dated = "numpy==2.0.0" if language == "python" else "jsonlite@1.8.8"
+    assert asof.side_as_of(_side(language, [dated, ref])) is None
 
 
 def test_side_as_of_no_packages_is_none(offline):
@@ -76,25 +95,8 @@ def test_side_as_of_r_refs(monkeypatch):
     assert asof.side_as_of(side) == date(2024, 1, 2)
     side = _side("r", [f"git::https://github.com/r-lib/rlang.git@{sha}"])
     assert asof.side_as_of(side) == date(2024, 1, 2)
-    side = _side("r", [f"url::https://codeload.github.com/r-lib/rlang/tar.gz/{sha}"])
+    side = _side("r", [f"rlang=r-lib/rlang@{sha}"])
     assert asof.side_as_of(side) == date(2024, 1, 2)
-    # Other hosts: the date is unknown, so the ref doesn't count (no GitHub lookup).
-    with pytest.warns(RuntimeWarning, match="gitlab"):
-        side = _side("r", ["jsonlite@1.8.8", f"gitlab::own/repo@{sha}"])
-        assert asof.side_as_of(side) == date(2023, 12, 4)
-    with pytest.warns(RuntimeWarning, match="gitlab.com"):
-        assert asof.side_as_of(_side("r", [f"git::https://gitlab.com/own/repo@{sha}"])) is None
-
-
-def test_codeload_refs_are_pinned():
-    from pyquivalent.submission import ref_pinned, side_is_pinned
-
-    sha = "c" * 40
-    url = f"https://codeload.github.com/own/repo/tar.gz/{sha}"
-    assert ref_pinned(f"url::{url}", "r")
-    assert ref_pinned(f"pkg @ {url}", "python")
-    assert side_is_pinned(_side("r", [f"url::{url}"]))
-    assert not ref_pinned("url::https://codeload.github.com/own/repo/tar.gz/main", "r")
 
 
 def test_github_commit_date_request(monkeypatch):
@@ -120,10 +122,6 @@ def test_github_commit_date_request(monkeypatch):
 
 
 # ---------------------------------------------------------------- python_choice (offline rules)
-
-
-def python_for_date(requirements, d):
-    return asof.python_choice(requirements, d)[0]
 
 
 def _release(*files: tuple[str, str]) -> dict:
@@ -164,34 +162,32 @@ def fake_pypi(monkeypatch):
     monkeypatch.setattr(asof, "_fetch_json", fetch)
 
 
-def test_python_for_date_rules(fake_pypi):
-    assert python_for_date([], None) == "3.13"
-    assert python_for_date(["numpy", "pandas>=2"], None) == "3.13"  # no == pins
-    assert python_for_date(["binary==1.0"], None) == "3.12"
-    assert python_for_date(["pure==1.0"], None) == "3.15"
-    assert python_for_date(["sdist==1.0"], None) == "3.15"
-    assert python_for_date(["abi3==1.0"], None) == "3.15"
-    assert python_for_date(["binary==1.0", "pure==1.0"], None) == "3.12"
-    assert python_for_date(["late==1.0"], None) == "3.13"
-    assert python_for_date(["threaded==1.0"], None) == "3.12"  # cp313t is free-threaded
+def test_python_choice_rules(fake_pypi):
+    assert asof.python_choice([], None) == "3.13"
+    assert asof.python_choice(["numpy", "pandas>=2"], None) == "3.13"  # no == pins
+    assert asof.python_choice(["binary==1.0"], None) == "3.12"
+    assert asof.python_choice(["pure==1.0"], None) == "3.15"
+    assert asof.python_choice(["sdist==1.0"], None) == "3.15"
+    assert asof.python_choice(["abi3==1.0"], None) == "3.15"
+    assert asof.python_choice(["binary==1.0", "pure==1.0"], None) == "3.12"
+    assert asof.python_choice(["late==1.0"], None) == "3.13"
+    assert asof.python_choice(["threaded==1.0"], None) == "3.12"  # cp313t is free-threaded
 
 
-def test_python_for_date_respects_the_date(fake_pypi):
+def test_python_choice_respects_the_date(fake_pypi):
     # Only Python versions released by D are candidates, and only files uploaded by D count.
-    assert python_for_date(["late==1.0"], date(2024, 12, 1)) == "3.12"
-    assert python_for_date(["late==1.0"], date(2025, 2, 1)) == "3.13"
-    assert python_for_date(["pure==1.0"], date(2024, 6, 16)) == "3.12"
-    assert python_for_date(["pure==1.0"], date(2026, 10, 8)) == "3.14"
-    assert python_for_date(["pure==1.0"], date(2026, 10, 9)) == "3.15"
-    assert python_for_date([], date(2022, 1, 1)) == "3.10"
-    assert python_for_date([], date(2019, 1, 1)) == "3.9"
+    assert asof.python_choice(["late==1.0"], date(2024, 12, 1)) == "3.12"
+    assert asof.python_choice(["late==1.0"], date(2025, 2, 1)) == "3.13"
+    assert asof.python_choice(["pure==1.0"], date(2024, 6, 16)) == "3.12"
+    assert asof.python_choice(["pure==1.0"], date(2026, 10, 8)) == "3.14"
+    assert asof.python_choice(["pure==1.0"], date(2026, 10, 9)) == "3.15"
+    assert asof.python_choice([], date(2022, 1, 1)) == "3.10"
+    assert asof.python_choice([], date(2019, 1, 1)) == "3.9"
 
 
-def test_python_choice_reports_fallbacks(fake_pypi, monkeypatch):
-    assert asof.python_choice([], None) == ("3.13", False)
-    assert asof.python_choice(["binary==1.0"], None) == ("3.12", False)
+def test_python_choice_warns_when_it_falls_back(fake_pypi, monkeypatch):
     with pytest.warns(RuntimeWarning, match="no Python"):
-        assert asof.python_choice(["binary==1.0", "old==1.0"], None) == ("3.13", True)
+        assert asof.python_choice(["binary==1.0", "old==1.0"], None) == "3.13"
 
     def down(url, headers=None):
         raise InfraError("cannot reach pypi.org")
@@ -199,12 +195,12 @@ def test_python_choice_reports_fallbacks(fake_pypi, monkeypatch):
     monkeypatch.setattr(asof, "_fetch_json", down)
     asof._pypi_release.cache_clear()  # a fresh process, with PyPI out of reach
     with pytest.warns(RuntimeWarning, match="3.13"):
-        assert asof.python_choice(["binary==1.0"], None) == ("3.13", True)
+        assert asof.python_choice(["binary==1.0"], None) == "3.13"
 
 
-def test_python_for_date_unknown_release_is_skipped(fake_pypi):
+def test_python_choice_unknown_release_is_skipped(fake_pypi):
     with pytest.warns(RuntimeWarning, match="nosuch"):
-        assert python_for_date(["nosuch==9.9", "binary==1.0"], None) == "3.12"
+        assert asof.python_choice(["nosuch==9.9", "binary==1.0"], None) == "3.12"
 
 
 def test_a_release_is_fetched_from_pypi_once(monkeypatch):
@@ -293,9 +289,9 @@ def test_github_commit_date():
 
 
 @pytest.mark.network
-def test_python_for_date():
+def test_python_choice():
     with warnings.catch_warnings():
         warnings.simplefilter("error")  # a network fallback would hide a wrong answer
-        assert python_for_date(["numpy==2.0.0"], None) == "3.12"
-        assert python_for_date(["numpy==2.0.0", "pandas"], date(2024, 6, 16)) == "3.12"
-        assert python_for_date(["tabulate==0.9.0"], date(2022, 10, 6)) == "3.10"
+        assert asof.python_choice(["numpy==2.0.0"], None) == "3.12"
+        assert asof.python_choice(["numpy==2.0.0", "pandas"], date(2024, 6, 16)) == "3.12"
+        assert asof.python_choice(["tabulate==0.9.0"], date(2022, 10, 6)) == "3.10"

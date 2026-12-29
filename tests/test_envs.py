@@ -27,13 +27,14 @@ from pyquivalent.envs import (
     r_env,
     thread_env,
 )
+from pyquivalent.record import truncate
 from pyquivalent.sandbox import Sandbox
 from pyquivalent.submission import Side
-from pyquivalent.worker import Launch
+from pyquivalent.worker import Launch, WorkerCrashed
 
 MANIFEST_KEYS = {
     "language", "language_version", "implementation", "platform", "blas", "lapack", "locale",
-    "packages", "requested", "resolved_python", "repos", "as_of", "managed", "threads_env",
+    "packages", "requested", "resolved_python", "repos", "as_of", "threads_env",
 }  # fmt: skip
 THREAD_VARS = (
     "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS",
@@ -207,6 +208,28 @@ def test_other_failures_are_install_errors(log):
     assert exc.log == log
 
 
+def test_a_long_log_keeps_the_message_in_the_record(monkeypatch):
+    # a record keeps the end of an error, and the first line says what failed
+    log = "\n".join(f"line {i}" for i in range(2000))
+    exc = common.install_failure("installing numpy failed (uv exit 1)", log)
+    assert (truncate(str(exc)) or "").startswith("installing numpy failed (uv exit 1)\n")
+
+    def crash(*args, **kwargs):
+        raise WorkerCrashed(f"describe failed (exit 1)\n{log[-4096:]}", log[-4096:])
+
+    monkeypatch.setattr(common, "describe", crash)
+    with pytest.raises(InstallError) as ei:
+        common.describe_env(Launch("python", Path("python"), {}))
+    assert (truncate(str(ei.value)) or "").startswith("the environment at python does not start:\n")
+
+
+def test_an_r_that_does_not_run_shows_its_output(monkeypatch, tmp_path):
+    out = "error while loading shared libraries: libR.so"
+    monkeypatch.setattr(r_env, "_run_r", lambda *args, **kwargs: (127, out))
+    with pytest.raises(InfraError, match=r"does not run \(exit 127\)\nerror while loading"):
+        r_env._probe(Path("Rscript"), tmp_path, tmp_path / "log")
+
+
 # ---------------------------------------------------------------- logged subprocesses
 
 
@@ -268,19 +291,14 @@ def test_run_logged_timeout_kills(tmp_path):
 # ---------------------------------------------------------------- manifest hash
 
 
-def test_env_hash_ignores_volatile_fields():
+def test_env_hash_follows_the_manifest():
     m = {k: None for k in MANIFEST_KEYS} | {
         "language": "python",
         "packages": [{"name": "numpy", "version": "2.0.0", "source": "pypi", "sha": None}],
-        "managed": True,
-        "executable": "/a/b/python",
-        "env_dir": "/a/b",
-        "cache_key": "sha256:1",
     }
     h = common.env_hash(m)
     assert h.startswith("sha256:") and len(h) == len("sha256:") + 64
-    moved = m | {"managed": False, "executable": "/c/python", "env_dir": "/c", "cache_key": "x"}
-    assert common.env_hash(moved) == h
+    assert common.env_hash(dict(reversed(m.items()))) == h
     other = m | {"packages": [{"name": "numpy", "version": "2.0.1", "source": "pypi", "sha": None}]}
     assert common.env_hash(other) != h
 
@@ -492,7 +510,7 @@ def test_broken_cache_hit_is_rebuilt_once(tmp_path, monkeypatch):
         return {"n": len(builds)}
 
     common.build_cached(target, build, refresh=False, log=log)
-    launch = Launch("python", Path(sys.executable), {}, tmp_path)
+    launch = Launch("python", Path(sys.executable), {})
     calls: list[Launch] = []
 
     def describe(target_launch, timeout_s=300):
@@ -552,10 +570,9 @@ def test_unmanaged_python_env(tmp_path):
         side, cache=tmp_path / "cache", as_of=None, threads=2, log=tmp_path / "logs" / "a.log"
     )
     assert isinstance(env, Environment)
-    assert env.language == "python" and env.managed is False and env.as_of is None
+    assert env.launch.language == "python" and env.as_of is None
     m = env.manifest
     assert set(m) >= MANIFEST_KEYS
-    assert m["managed"] is False
     assert m["language_version"] == platform.python_version()
     assert m["implementation"] == platform.python_implementation()
     assert m["threads_env"]["OMP_NUM_THREADS"] == "2"
@@ -590,7 +607,6 @@ def test_unmanaged_r_env(rscript, tmp_path):
         _r_side(environment="current"), cache=tmp_path, as_of=None, threads=1, log=tmp_path / "l"
     )
     m = env.manifest
-    assert env.language == "r" and env.managed is False and m["managed"] is False
     assert set(m) >= MANIFEST_KEYS
     assert m["language_version"][0].isdigit()
     assert m["implementation"] == "R"
@@ -620,7 +636,6 @@ def test_managed_python_env(tmp_path):
     t0 = time.monotonic()
     env = build_environment(side, cache=cache, as_of=None, threads=1, log=log)
     first = time.monotonic() - t0
-    assert env.managed is True and env.manifest["managed"] is True
     m = env.manifest
     assert set(m) >= MANIFEST_KEYS
     assert m["resolved_python"] == "3.13" and m["language_version"].startswith("3.13")
@@ -638,7 +653,7 @@ def test_managed_python_env(tmp_path):
     assert common.env_hash(again.manifest) == common.env_hash(env.manifest)
     assert again.launch.executable == exe
     assert "cache hit" in log.read_text(encoding="utf-8")
-    assert second < min(15.0, first)
+    assert second < first / 2
     assert sorted(p.name for p in (cache / "envs").iterdir()) == [exe.parent.parent.name]
 
 
@@ -656,7 +671,7 @@ def test_managed_r_env(rscript, r_cache, tmp_path):
         _r_side(packages=("jsonlite",)), cache=cache, as_of=None, threads=1, log=log
     )
     m = env.manifest
-    assert env.managed is True and set(m) >= MANIFEST_KEYS
+    assert set(m) >= MANIFEST_KEYS
     assert m["requested"] == ["jsonlite"]
     assert m["repos"].startswith("https://")
     names = {p["name"] for p in m["packages"]}
@@ -757,7 +772,7 @@ def test_python_install_runs_inside_the_side_units(tmp_path, monkeypatch):
         _py_side(python="3.13"), cache=tmp_path / "cache", as_of=None, threads=1,
         log=tmp_path / "logs" / "a.log", sandbox=units, side_name="a", run_id="r1",
     )  # fmt: skip
-    target = Path(env.manifest["env_dir"])
+    target = Path(env.launch.env["VIRTUAL_ENV"])
     assert target.parent == tmp_path / "srv" / "side" / "a" / "envs"
     kinds = {}
     for u in units.units:

@@ -30,7 +30,7 @@ _DTYPES: dict[str, str] = {
     "datetime": "<f8",
 }
 _NAN_BITS = np.array([0x7FF8000000000000], dtype="<u8").view("<f8")[0]
-_INT32_MIN, _INT32_MAX = -(2**31), 2**31 - 1
+INT32_MIN, INT32_MAX = -(2**31), 2**31 - 1
 
 
 class FrameError(ValueError):
@@ -91,7 +91,7 @@ def _column_from_data(name: str, data: Any) -> Column:
             return Column(name, "bool", arr.astype(np.uint8))
         if kind == "f":
             return Column(name, "float64", arr.astype(np.float64))
-        if arr.size and (int(arr.min()) < _INT32_MIN or int(arr.max()) > _INT32_MAX):
+        if arr.size and (int(arr.min()) < INT32_MIN or int(arr.max()) > INT32_MAX):
             return Column(name, "float64", arr.astype(np.float64))
         return Column(name, "int32", arr.astype(np.int32))
     items = list(data)

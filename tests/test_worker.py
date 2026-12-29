@@ -44,9 +44,9 @@ def workers():
         w._close()
 
 
-def _py_launch(work: Path) -> Launch:
+def _py_launch() -> Launch:
     env = dict(os.environ, PYTHONUTF8="1")
-    return Launch("python", Path(sys.executable), env, work)
+    return Launch("python", Path(sys.executable), env)
 
 
 def _job(work: Path, code: str, **extra) -> dict:
@@ -66,7 +66,7 @@ def _job(work: Path, code: str, **extra) -> dict:
 
 
 def _make(workers, work: Path, code: str, **extra) -> Worker:
-    w = Worker(_py_launch(work), _job(work, code, **extra), work / "w")
+    w = Worker(_py_launch(), _job(work, code, **extra), work / "w")
     workers.append(w)
     return w
 
@@ -83,11 +83,10 @@ def test_start_call_stop(workers, work, monkeypatch) -> None:
     calls = _record_tree_kills(monkeypatch)
     w = _make(workers, work, OK)
     ready = w.start(60)
-    assert ready.lang_version.startswith("3.")
     assert ready.startup_ns > 0 and ready.data_load_ns > 0
-    assert set(ready.timer_resolution_ns) == {"wall", "cpu"}
+    assert ready.timer_resolution_ns > 0
     r1 = w.call(3, save=work / "out", timeout_s=60)
-    assert r1.n == 3 and r1.wall_ns > 0 and r1.same_as_first is True
+    assert r1.wall_ns > 0 and r1.same_as_first is True
     assert r1.modified_input is False
     assert (work / "out" / "outputs.json").exists()
     r2 = w.call(1, save=None, timeout_s=60)
@@ -206,17 +205,10 @@ def test_crash_with_lingering_child_is_crashed_not_timeout(workers, work) -> Non
     assert not _pid_alive(child)
 
 
-def test_seed_validated(work) -> None:
-    for bad in (-1, 2**31, True, "1", 1.5):
-        with pytest.raises(ValueError):
-            Worker(_py_launch(work), _job(work, OK, seed=bad), work / "w")
-    Worker(_py_launch(work), _job(work, OK, seed=2**31 - 1), work / "w2")
-
-
 def test_describe_failure(work) -> None:
-    bad = Launch("python", Path(shutil.which("false") or "/bin/false"), os.environ.copy(), work)
+    bad = Launch("python", Path(shutil.which("false") or "/bin/false"), os.environ.copy())
     if sys.platform == "win32":
-        bad = Launch("python", work / "nonexistent.exe", os.environ.copy(), work)
+        bad = Launch("python", work / "nonexistent.exe", os.environ.copy())
         with pytest.raises(OSError):
             describe(bad, work / "d.json", timeout_s=10)
     else:
@@ -287,8 +279,7 @@ def test_event_after_partial_user_line() -> None:
 FAKE = """
 import json, sys
 sys.stdout.write("partial")
-READY = {"event": "ready", "lang_version": "9", "timer_resolution_ns": {"wall": 1, "cpu": 1}}
-READY.update(data_load_ns=1, code_load_ns=1)
+READY = {"event": "ready", "timer_resolution_ns": 9, "data_load_ns": 1, "code_load_ns": 1}
 sys.stdout.write("@@PYQ@@ " + json.dumps(READY) + "\\r\\n")
 sys.stdout.write("user line\\r\\n")
 sys.stdout.flush()
@@ -307,7 +298,7 @@ def test_fake_harness_partial_line_crlf_and_log(workers, work, monkeypatch) -> N
     fake.write_text(FAKE, encoding="utf-8")
     monkeypatch.setattr(worker_mod, "harness_path", lambda lang: fake)
     w = _make(workers, work, OK)
-    assert w.start(60).lang_version == "9"
+    assert w.start(60).timer_resolution_ns == 9
     w.stop()
     log = w.log_path.read_text(encoding="utf-8")
     assert "partial" in log and "user line" in log and "to stderr" in log
@@ -340,7 +331,7 @@ def test_log_is_capped_with_one_note(workers, work, monkeypatch) -> None:
 @pytest.mark.r
 def test_r_worker(workers, work, rscript) -> None:
     env = dict(os.environ)
-    launch = Launch("r", rscript, env, work)
+    launch = Launch("r", rscript, env)
     code = "run <- function(df) {\n  df[1:3, , drop = FALSE]\n}\n"
     job = _job(work, code)
     w = Worker(launch, job, work / "w")
@@ -348,19 +339,19 @@ def test_r_worker(workers, work, rscript) -> None:
     ready = w.start(120)
     assert ready.startup_ns > 0
     r = w.call(2, save=work / "rout", timeout_s=120)
-    assert r.n == 2 and r.wall_ns > 0 and r.modified_input is False
+    assert r.wall_ns > 0 and r.modified_input is False
     assert (work / "rout" / "outputs.json").exists()
     w.stop()
     assert (work / "w" / "job.R").read_text(encoding="ascii").startswith("list(")
 
 
 def test_worker_batch_cap_from_the_job(work) -> None:
-    w = Worker(_py_launch(work), _job(work, OK, data_bytes=200 * 2**20), work / "w")
+    w = Worker(_py_launch(), _job(work, OK, data_bytes=200 * 2**20), work / "w")
     assert w.batch_cap == 2  # 512 MB over 200 MB
-    polars = Worker(_py_launch(work), _job(work, OK, data_bytes=200 * 2**20, frame="polars"),
+    polars = Worker(_py_launch(), _job(work, OK, data_bytes=200 * 2**20, frame="polars"),
                     work / "w2")  # fmt: skip
     assert polars.batch_cap is None
-    assert Worker(_py_launch(work), _job(work, OK), work / "w3").batch_cap is None
+    assert Worker(_py_launch(), _job(work, OK), work / "w3").batch_cap is None
 
 
 # ------------------------------------------------------------------ the sandbox
@@ -391,7 +382,7 @@ def test_worker_starts_through_the_sandbox(workers, work) -> None:
     out = work / "out"
     out.mkdir()
     w = Worker(
-        _py_launch(work),
+        _py_launch(),
         _job(work, OK),
         work / "w",
         out_dir=out,
@@ -414,7 +405,7 @@ def test_a_side_is_charged_for_its_start_and_calls_only(workers, work) -> None:
     from pyquivalent.execute import _Proc, _TrackedWorker
 
     proc = _Proc(0, work / "p0")
-    w = _TrackedWorker(_py_launch(work), _job(work, OK), work / "w", proc)
+    w = _TrackedWorker(_py_launch(), _job(work, OK), work / "w", proc)
     workers.append(w)
     t0 = time.monotonic()
     w.start(60)
@@ -426,7 +417,7 @@ def test_a_side_is_charged_for_its_start_and_calls_only(workers, work) -> None:
 
 def test_kill_tree_stops_the_unit(workers, work) -> None:
     sb = Recording(isolated=True)
-    w = Worker(_py_launch(work), _job(work, OK), work / "w", sandbox=sb, unit="pyq-a-7")
+    w = Worker(_py_launch(), _job(work, OK), work / "w", sandbox=sb, unit="pyq-a-7")
     workers.append(w)
     w.start(60)
     w.kill_tree()
@@ -435,10 +426,10 @@ def test_kill_tree_stops_the_unit(workers, work) -> None:
 
 def test_describe_runs_through_the_sandbox(work) -> None:
     sb = Recording()
-    desc = describe(_py_launch(work), work / "describe.json", sandbox=sb, side="a", unit="d-1")
+    desc = describe(_py_launch(), work / "describe.json", 60, sandbox=sb, side="a", unit="d-1")
     assert desc["lang_version"]
     [c] = sb.commands
-    assert c["unit"] == "d-1" and c["network"] is False
+    assert c["unit"] == "d-1" and c["cwd"] == work and c["network"] is False
 
 
 @pytest.mark.parametrize(

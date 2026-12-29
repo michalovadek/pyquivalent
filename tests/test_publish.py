@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from pyquivalent.envs import common
 from pyquivalent.publish import public_submission, publish_manifest, published_source
 from pyquivalent.raw import Scrubber
 
@@ -41,10 +40,6 @@ def test_publish_manifest_reduces_and_scrubs(tmp_path: Path) -> None:
     scrub = Scrubber([(home, "~")])
     manifest = {
         "language": "python",
-        "executable": str(home / "venv" / "python.exe"),
-        "env_dir": None,
-        "managed": False,
-        "cache_key": None,
         "packages": [
             {"name": "mine", "version": "1", "source": str(home / "src" / "mine"), "sha": None},
             {"name": "numpy", "version": "2", "source": "pypi", "sha": None},
@@ -52,8 +47,7 @@ def test_publish_manifest_reduces_and_scrubs(tmp_path: Path) -> None:
         "threadpool_info": [{"filepath": str(home / "lib" / "libopenblas.dll"), "num_threads": 4}],
         "blas": {"lib directory": str(home / "lib")},
     }
-    out = publish_manifest(manifest, scrub, drop=common.VOLATILE_KEYS)
-    assert "executable" not in out and "managed" not in out
+    out = publish_manifest(manifest, scrub)
     assert out["packages"][0] == {
         "name": "mine", "version": "1", "source": "local", "basename": "mine", "sha": None,
     }  # fmt: skip

@@ -225,20 +225,8 @@ def test_r_ready_and_call_roundtrip(procs, rscript, work) -> None:
     code = "extract <- 3\nfunction(data) coef(lm(y ~ x1 + x2, data))\n"
     p, echo = _launch(procs, rscript, work, code, gen.frame)
     ready = _ready(p)
-    assert set(ready) == {
-        "event",
-        "lang",
-        "lang_version",
-        "timer_resolution_ns",
-        "data_load_ns",
-        "code_load_ns",
-    }
-    assert ready["lang"] == "r"
-    assert re.fullmatch(r"\d+\.\d+\.\d+", ready["lang_version"])
-    res = ready["timer_resolution_ns"]
-    assert set(res) == {"wall", "cpu"}
-    assert isinstance(res["wall"], int) and res["wall"] > 0
-    assert isinstance(res["cpu"], int) and res["cpu"] > 0
+    assert set(ready) == {"event", "timer_resolution_ns", "data_load_ns", "code_load_ns"}
+    assert isinstance(ready["timer_resolution_ns"], int) and ready["timer_resolution_ns"] > 0
     assert isinstance(ready["data_load_ns"], int) and ready["data_load_ns"] > 0
     assert isinstance(ready["code_load_ns"], int) and ready["code_load_ns"] > 0
     assert fingerprint(read_frame(echo)) == fingerprint(gen.frame)
@@ -248,9 +236,7 @@ def test_r_ready_and_call_roundtrip(procs, rscript, work) -> None:
     assert ev["event"] == "result", ev
     assert set(ev) == {
         "event",
-        "n",
         "wall_ns",
-        "cpu_ns",
         "extract_ns",
         "same_as_first",
         "variant_dir",
@@ -258,10 +244,8 @@ def test_r_ready_and_call_roundtrip(procs, rscript, work) -> None:
         "warnings",
         "warnings_capped",
     }
-    assert ev["n"] == 3
     assert ev["extract_ns"] is None  # the code defines no extract()
     assert isinstance(ev["wall_ns"], int) and ev["wall_ns"] > 0
-    assert isinstance(ev["cpu_ns"], int) and ev["cpu_ns"] >= 0
     assert ev["same_as_first"] is True
     assert ev["variant_dir"] is None
     assert ev["modified_input"] is False
@@ -882,7 +866,7 @@ def test_r_describe(rscript, work) -> None:
     )
     assert info["lang_version"] == version
     assert isinstance(info["platform"], str) and info["platform"]
-    assert set(info["blas"]) == {"library", "version"}
+    assert set(info["blas"]) == {"library"}
     assert set(info["lapack"]) == {"library", "version"}
     assert isinstance(info["lapack"]["version"], str) and info["lapack"]["version"]
     assert isinstance(info["locale"], str) and info["locale"]

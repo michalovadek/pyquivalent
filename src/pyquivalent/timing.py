@@ -1,24 +1,17 @@
-"""Speed: how fast B is relative to A, measured on one machine.
+"""Speed: each side's time per call, measured on one machine.
 
 ``measure`` runs ``pairs`` fresh process pairs. In each pair it starts A and B in a random
 order, takes one saved first call on each, runs ``warmups`` discarded calls, calibrates a
 batch size k per side and then runs rounds. A round calls both sides once, in a random
 order, with ``pause_s`` after every call, and once before the first round, so that a timed
 call never starts while the other side's thread pool is still busy. A sample is one batch
-of k calls, and the round's ratio is B's per-call time over A's.
+of k calls: its time over k is one entry of the side's ``per_call_ns``.
 
-The estimate (``pair_t_ci``): each pair is summarised by the mean of its log ratios, and
-the pairs weigh equally. The ratio is exp(mean of the pair means), and the 95% interval is
-a Student t-interval on the pair means (df = P - 1), or on the rounds when only one pair
-has rounds (``protocol["ci_basis"]`` says which). A ``"rounds"`` interval is widened by a
-between-process allowance, ``settings.process_allowance`` (tau0 = 0.03 by default), added
-in quadrature as 1.96 x tau0 (``speedstats.pair_t_ci`` says why). The allowance does not
-shrink with more rounds, so it is not part of the stop rule.
-
-Repetition in a pair stops once it has ``min_rounds`` rounds and the t half-width of its
-log ratios, ``t(0.975, n-1) * sd / sqrt(n)``, is below ``target_halfwidth``, once it has
-``max_rounds`` rounds when that is set (``--quick``: 3, whatever the precision), or when
-its share of the budget runs out.
+A pair stops once it has ``min_rounds`` rounds and the t half-width of its log ratios of
+B's time to A's, ``t(0.975, n-1) * sd / sqrt(n)`` over n rounds, is below
+``target_halfwidth``, once it has ``max_rounds`` rounds when that is set (``--quick``: 3,
+whatever the precision), or when its share of the budget runs out. The ratios decide only
+how long to measure.
 
 Budget (``budget_s`` covers both sides, every pair, one size; tracked with
 ``time.monotonic``):
@@ -33,7 +26,7 @@ Budget (``budget_s`` covers both sides, every pair, one size; tracked with
 - A step (a warm-up call, a round, each call within a round, a new pair) starts only if
   1.5 times its expected duration fits in the budget left; otherwise the pair's rounds, or
   the pairs, stop and ``protocol["budget_exhausted"]`` is set. A round cut short this way
-  is dropped (its one sample stays in ``per_call_ns``).
+  is not counted (its one sample stays in ``per_call_ns``).
 - When the rounds of a pair begin, the time left, less 1.5 times the pair's own stop time
   (once measured), is split between the pairs still to run, after reserving 1.5 times each
   later pair's fixed cost (start-up, first calls, warm-ups and stop). If the shares would
@@ -48,8 +41,7 @@ over the data's size; none for polars). ``protocol["batch_k_cap"]`` records the 
 side and ``protocol["batch_k_capped"]`` whether it lowered k.
 
 ``pairs`` counts the pairs with rounds; ``rounds`` lists every pair run, zeros included.
-When no round fits at all, the ratio and interval are NaN and the reading is
-``indistinguishable``.
+When no round fits at all, ``pairs`` is 0 and ``per_call_ns`` can be empty.
 
 Worker exceptions propagate after both workers of the pair are stopped (or killed), with an
 attribute ``side`` (``"a"`` or ``"b"``) naming the side that raised. A worker whose stop
@@ -68,22 +60,45 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-import numpy as np
-
 from pyquivalent.config import SpeedSettings
-from pyquivalent.speedstats import _t_halfwidth, calibrate_k, pair_t_ci, reading
 from pyquivalent.worker import CallResult, Ready, Worker, WorkerTimeout
 
 Side = Literal["a", "b"]
 SIDES: tuple[Side, Side] = ("a", "b")
 
-CPU_WALL_MIN_RESOLUTIONS = 50  # CPU/wall only when a sample spans this many CPU ticks
 TIMEOUT_FLOOR_S = 30.0
 TIMEOUT_FACTOR = 20
 REDUCE_FRACTION = 1 / 20  # a first call longer than this share of the budget reduces
 REDUCED_WARMUPS, REDUCED_PAIRS, REDUCED_MIN_ROUNDS = 1, 1, 3
 HEADROOM = 1.5  # a step starts only if HEADROOM x its expected duration fits
 MIN_CAPPED_TIMEOUT_S = 0.1  # a budget-capped timeout is never shorter than this
+K_CAP = 10_000  # calls per batch
+
+# The 0.975 quantiles of the standard normal and of Student's t for df = 1..30.
+Z975 = 1.959963984540054
+T975 = (
+    12.706204736, 4.302652730, 3.182446305, 2.776445105, 2.570581836,
+    2.446911851, 2.364624252, 2.306004135, 2.262157163, 2.228138852,
+    2.200985160, 2.178812830, 2.160368656, 2.144786688, 2.131449546,
+    2.119905299, 2.109815578, 2.100922040, 2.093024054, 2.085963447,
+    2.079613845, 2.073873068, 2.068657610, 2.063898562, 2.059538553,
+    2.055529439, 2.051830516, 2.048407142, 2.045229642, 2.042272456,
+)  # fmt: skip
+
+
+def calibrate_k(per_call_ns: int, resolution_ns: int, min_sample_ns: int, factor: int) -> int:
+    """Calls per sample so that a sample lasts ``max(min_sample_ns, factor x resolution)``."""
+    target = max(min_sample_ns, factor * resolution_ns)
+    k = -(-target // max(per_call_ns, 1))  # integer ceiling
+    return min(max(1, k), K_CAP)
+
+
+def t975(df: int) -> float:
+    """The 0.975 quantile of Student's t: tabulated for df 1-30; above, the Cornish-Fisher
+    expansion ``z + (z^3 + z) / (4 df)`` (coverage error below 4e-4)."""
+    if df <= len(T975):
+        return T975[df - 1]
+    return Z975 + (Z975**3 + Z975) / (4 * df)
 
 
 # -- results ------------------------------------------------------------------------
@@ -94,18 +109,13 @@ class SideSpeed:
     """One side's warm samples. Its processes' start-up and first calls are recorded per
     process with the side (``sizes[].sides``), not here."""
 
-    batch_k: int  # the largest k used; per-pair values are in protocol["batch_k"]
-    per_call_ns: list[float]  # warm samples / k
-    cpu_wall: float | None  # only when samples ≥ 50·cpu resolution
-    # the code's extract(), once per warm sample event; never part of the ratio
+    per_call_ns: list[float]  # warm samples / k (protocol["batch_k"])
+    # the code's extract(), once per warm sample event; not in per_call_ns
     extract_ns: list[int] = field(default_factory=list)
 
 
 @dataclass
 class SpeedResult:
-    ratio: float  # B / A: exp(mean of the pairs' mean log ratios)
-    ci95: tuple[float, float]  # t-interval, see pair_t_ci and protocol["ci_basis"]
-    reading: str
     pairs: int  # pairs with at least one round
     rounds: list[int]  # per pair run, zeros included
     a: SideSpeed
@@ -130,37 +140,19 @@ def _tag(side: Side) -> Generator[None]:
 class _SideLog:
     """Everything one side reports, across pairs."""
 
-    cpu_resolution_ns: int = 0
     ks: list[int] = field(default_factory=list)
     k_cap: int | None = None  # the worker's batch_cap (data size), None for no cap
     k_capped: bool = False  # the cap lowered k in some pair
-    sample_wall_ns: list[int] = field(default_factory=list)
-    sample_cpu_ns: list[int] = field(default_factory=list)
     per_call_ns: list[float] = field(default_factory=list)
     extract_ns: list[int] = field(default_factory=list)
 
-    def ready(self, r: Ready) -> None:
-        self.cpu_resolution_ns = max(self.cpu_resolution_ns, r.timer_resolution_ns.get("cpu", 0))
-
     def sample(self, r: CallResult, k: int) -> None:
-        self.sample_wall_ns.append(r.wall_ns)
-        self.sample_cpu_ns.append(r.cpu_ns)
         self.per_call_ns.append(r.wall_ns / k)
         if r.extract_ns is not None:
             self.extract_ns.append(r.extract_ns)
 
     def speed(self) -> SideSpeed:
-        cpu_wall = None
-        walls = self.sample_wall_ns
-        floor = CPU_WALL_MIN_RESOLUTIONS * self.cpu_resolution_ns
-        if walls and statistics.median(walls) >= floor and sum(walls) > 0:
-            cpu_wall = sum(self.sample_cpu_ns) / sum(walls)
-        return SideSpeed(
-            batch_k=max(self.ks, default=1),
-            per_call_ns=list(self.per_call_ns),
-            cpu_wall=cpu_wall,
-            extract_ns=list(self.extract_ns),
-        )
+        return SideSpeed(list(self.per_call_ns), list(self.extract_ns))
 
 
 @dataclass
@@ -221,7 +213,8 @@ class _Measurement:
         self.stop_s = 0.0  # the longest time stopping a pair's workers took so far
         self.stop_errors: list[dict] = []
         self.logs = {s: _SideLog() for s in SIDES}
-        self.ratios: list[list[float]] = []  # one list per pair, empty without rounds
+        # per pair, each round's log ratio of B's time to A's: the stopping rule's input
+        self.log_ratios: list[list[float]] = []
 
     # -- budget -----------------------------------------------------------------
 
@@ -263,8 +256,7 @@ class _Measurement:
         """Run pair ``p``; return its fixed cost (setup and stop) and typical round, in s."""
         t0 = time.monotonic()
         workers: dict[Side, Worker] = {}
-        ratios: list[float] = []
-        self.ratios.append(ratios)
+        self.log_ratios.append([])
         setup_s = round_s = 0.0
         ok = False
         try:
@@ -275,9 +267,7 @@ class _Measurement:
             order = self.order.sample(SIDES, 2)
             for side in order:
                 with _tag(side):
-                    ready = workers[side].start(self.side_budget_s)
-                st[side].ready = ready
-                self.logs[side].ready(ready)
+                    st[side].ready = workers[side].start(self.side_budget_s)
             for side in order:
                 self.first_call(p, side, st[side])
             try:
@@ -285,7 +275,7 @@ class _Measurement:
                 for side in SIDES:
                     self.calibrate(side, st[side])
                 setup_s = time.monotonic() - t0
-                round_s = self.rounds(p, setup_s + self.stop_s, st, ratios)
+                round_s = self.rounds(p, setup_s + self.stop_s, st)
             except _BudgetOut as out:
                 # The call ran into the end of the budget, not into its own timeout: keep
                 # what was measured, kill that worker and run no further pair.
@@ -351,12 +341,12 @@ class _Measurement:
         ps.per_call_ns = statistics.median(ps.warm_ns) if ps.warm_ns else float(ps.first_ns)
         ps.k = calibrate_k(
             round(ps.per_call_ns),
-            ps.ready.timer_resolution_ns.get("wall", 0),
+            ps.ready.timer_resolution_ns,
             self.settings.min_sample_ns,
             self.settings.resolution_factor,
         )
         log = self.logs[side]
-        cap = getattr(ps.worker, "batch_cap", None)
+        cap = ps.worker.batch_cap
         log.k_cap = cap
         if cap is not None and ps.k > cap:
             ps.k, log.k_capped = cap, True
@@ -381,15 +371,17 @@ class _Measurement:
             self.exhausted = True
         return time.monotonic() + share(m)
 
-    def converged(self, ratios: list[float]) -> bool:
-        """The pair's t half-width on the log scale is below the target."""
-        halfwidth = _t_halfwidth(np.log(np.asarray(ratios, dtype=float)))
+    def converged(self, logs: list[float]) -> bool:
+        """The t half-width of the pair's log ratios is below the target."""
+        n = len(logs)
+        if n < 2:
+            return False
+        halfwidth = t975(n - 1) * statistics.stdev(logs) / math.sqrt(n)
         return halfwidth < self.settings.target_halfwidth
 
-    def rounds(
-        self, p: int, fixed_s: float, st: dict[Side, _PairSide], ratios: list[float]
-    ) -> float:
-        """Run the pair's rounds into ``ratios``; return the typical round duration (s)."""
+    def rounds(self, p: int, fixed_s: float, st: dict[Side, _PairSide]) -> float:
+        """Run the pair's rounds; return the typical round duration (s)."""
+        logs = self.log_ratios[p]
         pause = self.settings.pause_s
         expected = sum(ps.expected_batch_s(ps.k) + pause for ps in st.values())
         end = self.share_end(p, fixed_s, expected)
@@ -398,9 +390,9 @@ class _Measurement:
         while True:
             if durations:
                 expected = statistics.median(durations)
-            if len(ratios) >= self.min_rounds and self.converged(ratios):
+            if len(logs) >= self.min_rounds and self.converged(logs):
                 break
-            if self.settings.max_rounds is not None and len(ratios) >= self.settings.max_rounds:
+            if self.settings.max_rounds is not None and len(logs) >= self.settings.max_rounds:
                 break
             if not self.fits(expected, end):
                 self.exhausted = True
@@ -416,10 +408,10 @@ class _Measurement:
                 self.pause()
                 self.logs[side].sample(res, ps.k)
                 per_call[side] = max(res.wall_ns, 1) / ps.k
-            if len(per_call) < 2:  # the budget ran out mid-round: drop the partial round
+            if len(per_call) < 2:  # the budget ran out mid-round: do not count it
                 self.exhausted = True
                 break
-            ratios.append(per_call["b"] / per_call["a"])
+            logs.append(math.log(per_call["b"] / per_call["a"]))
             durations.append(time.monotonic() - t0)
         return expected
 
@@ -441,16 +433,8 @@ class _Measurement:
                     self.stop_errors.append({"side": side, "pair": p, "message": message})
 
     def result(self) -> SpeedResult:
-        filled = [r for r in self.ratios if r]
-        basis: str | None = None
-        if filled:
-            allowance = self.settings.process_allowance
-            ratio, ci, basis = pair_t_ci(filled, process_allowance=allowance)
-        else:
-            ratio, ci = math.nan, (math.nan, math.nan)
         s = self.settings
         protocol = {
-            "pairs": len(filled),
             "warmups": self.warmups,
             "min_rounds": self.min_rounds,
             "max_rounds": s.max_rounds,
@@ -467,16 +451,11 @@ class _Measurement:
             # lowered k (worker.batch_cap)
             "batch_k_cap": {side: self.logs[side].k_cap for side in SIDES},
             "batch_k_capped": {side: self.logs[side].k_capped for side in SIDES},
-            "ci_basis": basis,  # "pairs", "rounds" (a single pair) or None (no rounds)
-            "process_allowance": s.process_allowance,  # widens "rounds" intervals only
             "stop_errors": list(self.stop_errors),
         }
         return SpeedResult(
-            ratio=ratio,
-            ci95=ci,
-            reading=reading(ci),
-            pairs=len(filled),
-            rounds=[len(r) for r in self.ratios],
+            pairs=sum(1 for logs in self.log_ratios if logs),
+            rounds=[len(logs) for logs in self.log_ratios],
             a=self.logs["a"].speed(),
             b=self.logs["b"].speed(),
             protocol=protocol,
@@ -491,10 +470,10 @@ def measure(
     outdir: Path,
     rng_seed: int = 0,
 ) -> SpeedResult:
-    """Measure B's speed relative to A (see the module docstring for the protocol).
+    """Time both sides' calls (see the module docstring for the protocol).
 
     ``make_worker(side, pair)`` returns an un-started Worker with its own workdir and echo
     directory; ``measure`` starts and stops it. The first call of each process is saved to
-    ``outdir/<side>/p<pair>/first``.
+    ``outdir/<side>/p<pair>/out/first``.
     """
     return _Measurement(make_worker, settings, budget_s, outdir, rng_seed).run()

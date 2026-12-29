@@ -1,9 +1,9 @@
 """How a side's processes are started and stopped.
 
-``Sandbox`` runs them as the current user, as pyquivalent always has: the record's
-integrity is then ``local`` or ``shared-user``. ``SystemdSandbox`` (Linux) runs every side
-process, at installation and at execution, as a transient systemd service of its own,
-started with ``sudo -n systemd-run`` as the side's user (``pyq-a`` or ``pyq-b``):
+``Sandbox`` runs them as the current user: the record's integrity is then ``local`` or
+``shared-user``. ``SystemdSandbox`` (Linux) runs every side process, at installation and at
+execution, as a transient systemd service of its own, started with ``sudo -n systemd-run``
+as the side's user (``pyq-a`` or ``pyq-b``):
 
 - the file system is read-only (``ProtectSystem=strict``) except the paths a process is
   given (``ReadWritePaths``), ``/home`` is an empty tmpfs (``ProtectHome=tmpfs``) and
@@ -35,13 +35,17 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from ..config import SIDE_ENV_VARS
+from ..config import THREAD_VARS
 from ..errors import InfraError
 
 SCRIPT = Path(__file__).with_name("linux-sides.sh")
 
+# What a side's process needs from its launch environment: only these are passed on to a
+# unit, never the runner's other variables, which can hold secrets.
 SANDBOX_ENV_VARS = (
-    *SIDE_ENV_VARS, "HOME", "RHOME", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR",
+    *THREAD_VARS, "PYTHONUTF8", "VIRTUAL_ENV", "PATH", "R_LIBS_USER", "R_LIBS_SITE",
+    "R_PROFILE_USER", "R_ENVIRON_USER", "NUMBA_CACHE_DIR", "LANG", "LC_ALL", "TZ",
+    "HOME", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR",
     "UV_PYTHON_DOWNLOADS", "UV_DEFAULT_INDEX", "UV_INDEX_URL", "UV_INDEX",
     "UV_EXTRA_INDEX_URL", "UV_NATIVE_TLS", "UV_SYSTEM_CERTS", "UV_INSECURE_HOST",
     "GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
@@ -87,7 +91,7 @@ class Sandbox:
 
     def remove(self, path: Path) -> None:
         """Remove a directory tree the engine made and a side may have written in."""
-        from ..envs.common import rmtree  # envs imports worker, as this module does
+        from ..envs.common import rmtree  # envs imports worker, which imports this module
 
         rmtree(path)
 

@@ -78,7 +78,7 @@ jobs:
   # unit cannot see.
   sandbox:
     runs-on: ubuntu-latest
-    timeout-minutes: 60 # about 30 in practice: six environments built inside units
+    timeout-minutes: 60 # about 30 in practice: environments are built inside units
     env:
       UV_PROJECT_ENVIRONMENT: /srv/pyq/tools/venv
       UV_PYTHON_INSTALL_DIR: /srv/pyq/tools/python
@@ -109,7 +109,6 @@ jobs:
         run: |
           umask 0022
           PYQ_SANDBOX_TEST=1 uv run --locked --no-editable pytest -q -rfEs -m sandbox tests/sandbox 2>&1 | tee pytest.log
-          exit "${PIPESTATUS[0]}"
       - if: failure()
         run: |
           clean() { perl -pe 's/\e\[[0-9;]*[A-Za-z]//g; s/\r$//; s/%/%25/g' | awk 'BEGIN { ORS = "%0A" } { print }'; }

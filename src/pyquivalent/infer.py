@@ -59,7 +59,7 @@ def python_packages(code: str) -> list[str]:
     out = []
     for _, _, name in sorted(mods):
         top = name.split(".")[0]
-        if top in sys.stdlib_module_names or top == "__future__":
+        if top in sys.stdlib_module_names:
             continue
         out.append(PY_DISTRIBUTIONS.get(top, top))
     return list(dict.fromkeys(out))

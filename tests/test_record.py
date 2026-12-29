@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import math
 import re
@@ -230,14 +229,14 @@ def test_input_check_column_set_and_rows() -> None:
 # ---------------------------------------------------------------- outcomes
 
 
-def test_extract_outweighs_call_needs_warm_times() -> None:
-    # a cold first extract (loading a namespace, say) against a cold call is no evidence
+def test_extract_outweighs_call_needs_a_speed_measurement() -> None:
     from pyquivalent.record import extract_outweighs_call
 
-    cold = {"extract_ns": [500_000_000], "first_call_ns": [1_000_000]}
-    assert extract_outweighs_call(cold, None) is False
-    warm = {"extract_ns": [5_000_000], "per_call_ns": [1_000_000.0]}
-    assert extract_outweighs_call(cold, warm) is True
+    assert extract_outweighs_call(None) is False
+    assert extract_outweighs_call({"extract_ns": [5], "per_call_ns": []}) is False
+    calls = [1_000_000.0, 1_000_000.0, 9_000_000.0]
+    assert extract_outweighs_call({"extract_ns": [5_000_000], "per_call_ns": calls}) is True
+    assert extract_outweighs_call({"extract_ns": [500_000], "per_call_ns": calls}) is False
 
 
 def test_size_outcomes() -> None:
@@ -258,13 +257,12 @@ def test_size_outcomes() -> None:
         "side_b_errored",
         "different_rows",
         "table_missing",
-        "modified_input",  # informational; data_changed is the regeneration check
-        "extract_outweighs_call",  # informational: the speed ratio leaves extract() out
+        "modified_input",  # informational
+        "extract_outweighs_call",  # informational: the time per call leaves extract() out
         "warned",  # informational: a side raised warnings during its calls
         "stochastic_monte_carlo",
     ]
-    assert "data_changed" not in out
-    # cells without digits (agreement) come after the alignment outcomes
+    # the agreement's outcome comes after the alignment's
     assert size_outcomes(
         statuses=ok,
         input_matched=True,
@@ -313,35 +311,12 @@ def test_not_run_reason_is_validated() -> None:
 # ---------------------------------------------------------------- speed
 
 
-def _side_speed() -> SideSpeed:
-    return SideSpeed(batch_k=1, per_call_ns=[2.5], cpu_wall=None)
-
-
-def test_speed_json_writes_nan_as_null() -> None:
-    res = SpeedResult(
-        ratio=math.nan,
-        ci95=(math.nan, math.nan),
-        reading="indistinguishable",
-        pairs=0,
-        rounds=[0],
-        a=_side_speed(),
-        b=_side_speed(),
-        protocol={"ci_basis": None, "budget_exhausted": True},
-    )
-    j = speed_json(res)
-    assert j["ratio"] is None and j["ci95"] is None
-    assert j["reading"] is None  # no interval, no reading
-    assert j["a"]["per_call_ns"] == [2.5] and j["protocol"]["budget_exhausted"] is True
-    dumps(j)
-    res.ratio, res.ci95, res.pairs, res.rounds = 1.25, (math.nan, math.nan), 1, [1]
-    res.protocol = {"ci_basis": "rounds"}
-    j = speed_json(res)
-    assert j["ratio"] == 1.25 and j["ci95"] is None and j["reading"] is None
-    res.ci95, res.reading = (1.1, 1.4), "a_faster"
-    assert speed_json(res)["reading"] == "a_faster"
-    # stop errors carry local paths: speed_json takes the run's scrubber
-    res.protocol = {"stop_errors": [{"side": "a", "pair": 0, "message": "C:/home/x failed"}]}
+def test_speed_json_scrubs_stop_errors() -> None:
+    side = SideSpeed(per_call_ns=[2.5])
+    errors = [{"side": "a", "pair": 0, "message": "C:/home/x failed"}]
+    res = SpeedResult(pairs=1, rounds=[1], a=side, b=side, protocol={"stop_errors": errors})
     j = speed_json(res, scrub=lambda t: t.replace("C:/home/x", "<out>"))
+    assert j["a"] == {"per_call_ns": [2.5], "extract_ns": []} and j["rounds"] == [1]
     assert j["protocol"]["stop_errors"][0]["message"] == "<out> failed"
 
 
@@ -369,7 +344,7 @@ TOP_KEYS = {
 }  # fmt: skip
 SIZE_KEYS = {
     "size", "data", "data_error", "input_check", "sides", "alignment", "agreement",
-    "certified", "speed", "outcomes", "extracts",
+    "speed", "outcomes", "extracts",
 }  # fmt: skip
 SIZE_SIDE_KEYS = {
     "status", "error", "log_tail", "not_run_reason", "startup_ns", "data_load_ns", "code_load_ns",
@@ -381,7 +356,7 @@ SIZE_SIDE_KEYS = {
 def test_record_schema_keys(py_run) -> None:
     _, rec = py_run
     assert set(rec) == TOP_KEYS
-    assert rec["record_version"] == RECORD_VERSION == 1
+    assert rec["record_version"] == RECORD_VERSION == 2
     assert set(rec["submission"]) == {"id", "content_hash", "title", "normalized"}
     assert rec["submission"]["content_hash"].startswith("sha256:")
     assert set(rec["run"]) == {
@@ -406,150 +381,26 @@ def test_record_schema_keys(py_run) -> None:
         assert s["install"]["status"] == "ok"
         assert s["environment"] == "current" and s["environment_basename"] is None
         assert s["threads"] >= 1 and "threadpool_info" in s
-        # cold start: a fresh NUMBA_CACHE_DIR per run; bytecode compiled at install is
-        # known for managed environments only
-        assert s["cold_start"] == {
-            "fresh_numba_cache": True, "bytecode_compiled_at_install": None,
-        }  # fmt: skip
     size = rec["sizes"][0]
     assert set(size) == SIZE_KEYS
     for side in "ab":
         assert set(size["sides"][side]) == SIZE_SIDE_KEYS
         assert set(size["sides"][side]["self_agreement"]) == {
-            "varied", "min_digits", "variants", "processes", "not_comparable",
+            "varied", "min_digits", "mismatches", "not_comparable", "variants", "processes",
         }  # fmt: skip
     assert set(size["input_check"]) == {"matched", "a", "b", "differences"}
     assert set(size["extracts"]) == {"a", "b", "worst_rows"}
     for key in ("kind", "id", "params", "seed", "nrows", "fingerprint", "value_fingerprint"):
         assert key in size["data"]
-    assert set(size["speed"]["a"]) == {"batch_k", "per_call_ns", "cpu_wall", "extract_ns"}
+    assert set(size["speed"]["a"]) == {"per_call_ns", "extract_ns"}
 
 
-def test_summary(py_run) -> None:
+def test_summary_of_a_real_record(py_run) -> None:
     _, rec = py_run
     text = format_summary(rec)
-    assert "size 1000" in text
-    assert "matched" in text
-    assert re.search(r"\d+\.\d digits", text) and "estimate" in text
-    assert "B/A" in text and "[single process]" not in text  # two pairs
-    lang = rec["sides"]["a"]["language_version"]
-    assert lang in text.splitlines()[-1] or lang in text.splitlines()[-2]
-    assert not re.search(r"\b(pass|passed|fail|failed|equivalent)\b", text, re.IGNORECASE)
-
-    single = copy.deepcopy(rec)
-    single["sizes"][0]["speed"]["protocol"]["ci_basis"] = "rounds"
-    assert "[single process]" in format_summary(single)
-    none = copy.deepcopy(rec)
-    none["sizes"][0]["speed"] = None
-    none["sizes"][0]["agreement"] = None
-    none["sizes"][0]["sides"]["b"]["status"] = "install_failed"
-    text = format_summary(none)
-    assert "not measured" in text and "could not install" in text
-    assert not re.search(r"\b(pass|passed|fail|failed|equivalent)\b", text, re.IGNORECASE)
-
-    # without an interval there is no reading (one round, or none)
-    one = copy.deepcopy(rec)
-    one["sizes"][0]["speed"].update(ci95=None, reading=None)
-    line = next(x for x in format_summary(one).splitlines() if x.strip().startswith("speed"))
-    assert "[no interval]" in line and "indistinguishable" not in line and "faster" not in line
-    one["sizes"][0]["speed"]["ratio"] = None
-    line = next(x for x in format_summary(one).splitlines() if x.strip().startswith("speed"))
-    assert line.split(None, 1)[1] == "no rounds fit the budget"
-
-    # a data problem, and sides that did not run, are shown
-    bad = copy.deepcopy(rec)
-    size = bad["sizes"][0]
-    size["data_error"] = {"kind": "data_invalid", "message": "ValueError: CSV line 3 has 2 cells"}
-    size["sides"]["a"].update(status="not_run", not_run_reason="data_error")
-    text = format_summary(bad)
-    assert "data_invalid: ValueError: CSV line 3" in text
-    assert "A not run (data error)" in text
-
-
-# ---------------------------------------------------------------- cells without digits
-
-
-def _se_frame(se: list, mask: list[bool] | None = None, est=(1.0, 2.0, 3.0)) -> Frame:
-    terms = Column("term", "string", np.arange(3, dtype=np.int32), None, ("x1", "x2", "x3"))
-    return Frame("result", (
-        terms,
-        Column("estimate", "float64", np.array(est, dtype=np.float64)),
-        Column("std_error", "float64", np.array(se, dtype=np.float64),
-               None if mask is None else np.array(mask)),
-    ))  # fmt: skip
-
-
-def _summary_of(
-    agreement: dict,
-    outcomes: list[str],
-    self_agreement: dict | None = None,
-    alignment: dict | None = None,
-) -> str:
-    side = {"status": "ok", "self_agreement": self_agreement}
-    size = {"size": 3, "data": {"nrows": 3}, "agreement": agreement, "outcomes": outcomes,
-            "sides": {"a": side, "b": side}, "alignment": alignment}  # fmt: skip
-    return format_summary({"run": {}, "submission": {"title": "t"}, "sizes": [size]})
-
-
-def _line(text: str, label: str) -> str:
-    return next(x for x in text.splitlines() if x.strip().startswith(label)).split(None, 1)[1]
-
-
-def test_summary_shows_cells_without_digits() -> None:
-    # mixed: one finite pair; test_agreement pins the all-missing and all-infinite counts
-    se, mask = [0.1, np.inf, 0.0], [False, False, True]
-    rep = align({"result": _se_frame([0.1, 0.2, 0.3])}, {"result": _se_frame(se, mask)},
-                spec=CompareSpec(), data=None)  # fmt: skip
-    ag = compare(rep).to_json()
-    outcomes = size_outcomes(
-        statuses={"a": "ok", "b": "ok"},
-        input_matched=True,
-        modified={"a": False, "b": False},
-        alignment=rep.outcomes,
-        agreement=ag["outcomes"],
-    )
-    assert outcomes == ["values_not_comparable"]
-    head = ag["headline"]
-    assert head["not_comparable"] >= 2 and head["not_comparable_columns"] == ["std_error"]
-    text = _summary_of(ag, outcomes, alignment=alignment_json(rep))
-    n = head["with_digits"]
-    nc = head["not_comparable"]
-    want = (
-        f"min 16.0 digits on {n} of 6 cells (estimate, term = x1); {nc} not comparable (std_error)"
-    )
-    assert _line(text, "agreement") == want
-    assert _line(text, "outcomes") == "values_not_comparable (std_error)"
-
-
-def test_summary_headline_without_comparable_primary_values() -> None:
-    gone = _se_frame([0.0] * 3, [True] * 3, est=(np.nan,) * 3)
-    rep = align({"result": _se_frame([0.1, 0.2, 0.3])}, {"result": gone}, spec=CompareSpec(),
-                data=None)  # fmt: skip
-    ag = compare(rep).to_json()
-    assert ag["headline"]["digits"] is None
-    text = _summary_of(ag, ["values_not_comparable"])
-    assert _line(text, "agreement") == (
-        "n/a, no comparable primary values; 6 not comparable (estimate, std_error)"
-    )
-
-
-def test_summary_self_agreement_not_comparable() -> None:
-    sa = {"varied": True, "min_digits": 16.0, "variants": 1, "processes": 2, "not_comparable": 2}
-    text = _summary_of({"tables": [], "headline": None}, [], sa)
-    assert "varied, min 16.0 digits; 2 cells not comparable (1 variants, 2 processes)" in text
-
-
-def test_summary_headline_for_values_missing_on_both_sides() -> None:
-    both = _se_frame([0.0] * 3, [True] * 3)
-    rep = align({"result": both}, {"result": both}, spec=CompareSpec(), data=None)
-    ag = compare(rep).to_json()
-    text = _summary_of(ag, [], alignment=alignment_json(rep))
-    assert _line(text, "agreement") == (
-        "min 16.0 digits on 3 of 6 cells (estimate, term = x1); 3 missing or infinite on both sides"
-    )
-    gone = _se_frame([0.0] * 3, [True] * 3, est=(np.nan,) * 3)
-    rep = align({"result": gone}, {"result": gone}, spec=CompareSpec(), data=None)
-    text = _summary_of(compare(rep).to_json(), [])
-    assert _line(text, "agreement") == (
-        "n/a, no finite primary values on either side; 6 missing or infinite on both sides"
-    )
+    lines = text.splitlines()
+    assert rec["sides"]["a"]["language_version"] in lines[1]
+    row = next(x for x in lines if x.split()[:1] == ["1,000"])
+    assert row.endswith(" 3 of 3") and row.count("±") == 2 and "%" in row
+    assert "Most differing values" in lines and "! Not comparable" not in lines
+    assert lines[-1] == f"run {rec['run']['id']} (local)"

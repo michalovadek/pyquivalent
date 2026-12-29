@@ -1,14 +1,14 @@
 """The run record: JSON forms, extracts, input checks, outcomes and files.
 
 There is one record per run, with schema version ``RECORD_VERSION``. Everything here is a
-pure function of what the run measured. The compare stage can therefore rebuild a record
-from ``raw/`` on any machine; only ``run.compared_at`` differs.
+pure function of what the run measured, so the compare stage can rebuild a record from
+``raw/``; only ``run.compared_at`` differs.
 
 **Numbers.** Floats are written with Python's ``repr``, which round-trips exactly. NaN
-and the infinities are never written as bare JSON tokens. In summaries (speed, digits)
-they become null (``to_json_safe``). Cell values in extracts and worst rows are written
-as repr strings (``"0.1"``, ``"nan"``, ``"inf"``). ``dumps`` refuses NaN outright, so
-nothing slips through.
+and the infinities are never written as bare JSON tokens. Cell values in extracts and
+worst rows are repr strings (``"0.1"``, ``"nan"``, ``"inf"``), and the digits of an
+infinite difference are ``"-inf"`` (``agreement.digits_json``). ``dumps`` refuses NaN
+outright, so nothing slips through.
 
 **Contract.** The top-level keys are ``record_version, pyquivalent_version,
 submission{id, content_hash, title, normalized}, run{id, started, finished, trigger,
@@ -18,12 +18,12 @@ executed the run; ``run.compare_version`` and ``run.compared_at`` are the versio
 time of the compare stage that built this record. ``run.integrity`` is one of
 ``INTEGRITY_LEVELS``: ``local`` (a local run, the default), ``isolated-users`` (each side
 as its own OS user, Linux; only with ``--sandbox systemd``, see ``run``) or
-``shared-user``. Besides the keys the engine plan names, these are part of the contract:
+``shared-user``. These too are part of the contract:
 
 - **No local paths** (``publish``): ``submission.normalized`` keeps only the basename of
   a local CSV file or environment path, and shows a requested local package ref (also in
   ``sides.<x>.packages``) as ``"<name> (local)"`` (its ``content_hash`` is computed on
-  that form);
+  that form, without the title and description);
   ``envs/<hash>.json`` is the published manifest (local package sources as
   ``"source": "local"`` plus ``basename``, ``requested`` refs as in the submission,
   threadpoolctl library paths as file names, every string scrubbed), and ``<hash>`` and
@@ -35,45 +35,38 @@ as its own OS user, Linux; only with ``--sandbox systemd``, see ``run``) or
   requested or imports; one the environment lacks has ``source``
   ``not_found_in_environment`` and null ``version``.
 - ``sides.<x>.r`` (the version the submission asked for), ``sides.<x>.resolved_r`` (the
-  version the side wanted: that one, or on CI the R release at a pinned side's as-of date;
-  null for Python and unmanaged sides) and ``sides.<x>.resolved_r_fallback`` (true when
+  version the side wanted: that one or, with ``PYQ_RIG_ADD=1``, the R release at a pinned
+  side's as-of date; null when neither applies) and ``sides.<x>.resolved_r_fallback`` (true when
   that version could not be had and the default R ran: ``language_version`` says which).
-- ``sides.<x>.threadpool_info`` (threadpoolctl's report, Python, else null) and
-  ``sides.<x>.cold_start``: ``{fresh_numba_cache, bytecode_compiled_at_install}`` (true,
-  or null when unknown or not applicable).
+- ``sides.<x>.threadpool_info`` (threadpoolctl's report, Python, else null).
 - ``sizes[].data``: for a CSV file, ``id`` is its basename; for a URL, the URL without
   credentials, with ``fetched_at`` and ``cache_hit``; both carry ``file_sha256``.
 - ``sizes[].input_check.<x>.conversions[]``: ``{column, kind: "int_to_float", from,
   to}`` for each int32 column that side loaded as float64 (values still match).
-- ``sizes[].agreement``: ``tables[].columns[].not_comparable`` (numeric columns: cells
-  missing on one side only, or infinities that differ); ``not_comparable[]``: ``{table,
-  column, cells, finite}`` for each numeric column with such cells (cells missing, NaN or
-  the same infinity on both sides are identical and not listed); ``outcomes``;
-  ``headline``: null when no numeric column is in its pool, else ``{digits, table,
-  column, key, exact_mismatches, basis, cells, with_digits, not_comparable,
-  not_comparable_columns, agreeing_without_digits, reason}``, where ``basis`` is
-  ``primary`` (estimate and standard error, when either is compared) or ``all``, and
-  ``digits`` (with ``table``, ``column``, ``key``) is null with a ``reason`` when no cell
-  of the pool has digits: ``no comparable primary values`` when some could not be
-  compared, ``no finite primary values on either side`` when all agree without digits
-  (``... values ...`` for basis ``all``).
+- ``sizes[].agreement``: ``{tables, headline, values, not_comparable, outcomes}``, defined in
+  ``agreement``. ``headline`` is ``{digits, table, column, key}``, the fewest digits over
+  every numeric column except p-values, or null when no pair of values there has digits.
+  ``values`` is ``{compared, on_a, on_b, identical, missing_on_both, infinite_on_both}``.
+  ``not_comparable[]`` is ``{kind, table, column, key, count, a, b}`` for everything that
+  has no counterpart. In ``tables[].columns[]``, ``worst`` is the column's fewest digits,
+  ``cells`` its rows by class, ``not_comparable`` its cells missing on one side only,
+  ``mismatches`` a text column's cells that differ, and ``p10``, ``p50`` and ``p90`` cover
+  finite pairs.
 - ``sizes[].speed.protocol.batch_k_cap`` and ``.batch_k_capped`` (``{a, b}``: the most
   data copies a batch may hold, and whether that lowered k). ``sizes[].speed.<x>`` holds
-  the warm samples only (``batch_k``, ``per_call_ns``, ``cpu_wall``, ``extract_ns``); each
-  process's start-up, load and first-call times are under ``sizes[].sides.<x>``.
-
+  the warm samples only (``per_call_ns``, ``extract_ns``); each process's start-up, load and
+  first-call times are under ``sizes[].sides.<x>``.
 - ``sizes[].data_error``: ``{kind, message}`` when the data could not be prepared, with
   ``kind`` one of ``could_not_fetch_source``, ``input_too_large`` or ``data_invalid``
   (it is also an outcome); otherwise null.
-- ``sizes[].certified``: ``{a, b}`` for a certified dataset, each the AgreementReport JSON
-  of that side against the certified values plus that alignment's ``outcomes``; else
-  null.
 - ``sizes[].sides.<x>.extract_ns``: per process, the time of the code's
-  ``extract(result)`` on the first call's result (timed apart, never in the speed
-  ratio); an empty list when the code defines no ``extract`` or no process finished a
+  ``extract(result)`` on the first call's result (timed apart from the
+  call); an empty list when the code defines no ``extract`` or no process finished a
   first call. ``speed.<x>.extract_ns`` holds the warm samples' times (one per sample
   event), and ``sizes[].sides.<x>.extract_outweighs_call`` is true when extract took
-  longer than a call (``extract_scale``; outcome ``extract_outweighs_call``).
+  longer than a call (outcome ``extract_outweighs_call``).
+- ``sizes[].sides.<x>.status``: one of ``STATUSES``; ``.error`` is ``{phase, kind, message,
+  traceback}``, or null.
 - ``sizes[].sides.<x>.warnings``: the distinct warnings the side raised during its calls
   and ``extract`` at this size, in the order first seen, over every process: Python's as
   ``Category: message``, R's as the message. Only warnings the side's code let through
@@ -85,10 +78,8 @@ as its own OS user, Linux; only with ``--sandbox systemd``, see ``run``) or
   (``timed_out_at_smaller_size``, ``data_error``, ``side_time_used``) when the status is
   ``not_run``, else
   null (``not_run_reason`` checks this).
-- ``sizes[].sides.<x>.self_agreement.processes``: how many processes gave an output;
-  ``.not_comparable``: cells without digits across the self-comparisons (``min_digits``
-  covers finite pairs only).
-- ``sizes[].speed.reading`` is null whenever ``ci95`` is null (no interval, no reading).
+- ``sizes[].sides.<x>.self_agreement``: ``{varied, min_digits, mismatches, not_comparable,
+  variants, processes}``, defined in ``comparison``.
 - ``sizes[].input_check.differences[]``: ``{side, column, field, source, echo}``, where
   ``source`` describes the source data and ``echo`` that side's input echo:
 
@@ -99,14 +90,17 @@ as its own OS user, Linux; only with ``--sandbox systemd``, see ``run``) or
     five, or null for a column without labels), ``ordered, checksum}``), plus
     ``fields``, the facts that differ (``type`` only across value families: int32
     against float64 is no difference).
-- ``sizes[].alignment.tables[].aligned_rows``; ``sizes[].extracts.<x>.<table>.nrows`` and
-  ``.truncated``.
+- ``sizes[].alignment.tables[].aligned_rows`` and ``.row_labels`` (columns that name the
+  rows of a table without keys); ``sizes[].alignment.only_a_tables`` and
+  ``.only_b_tables`` (each table's name and its number of output values);
+  ``sizes[].extracts.<x>.<table>.nrows`` and ``.truncated``.
+- ``sizes[].extracts.worst_rows[]``: ``{table, column, rows}``, with ``rows[]`` as ``{key,
+  a, b, digits}``, fewest digits first: the first row that differs infinitely, then up to
+  five finite rows below 16 digits.
 
 **Outcomes** for each size, in this order:
 
-1. ``inputs_differed`` (``data_changed`` is reserved for the regeneration check,
-   a rerun whose data no longer matches its recorded fingerprint; the engine does not
-   raise it yet);
+1. ``inputs_differed``;
 2. ``side_a_errored`` / ``side_b_errored`` / ``both_errored`` (a load or call error, or a
    crash);
 3. ``returned_unsupported_object``, ``timed_out``, ``not_run`` (a side did not run at
@@ -116,14 +110,14 @@ as its own OS user, Linux; only with ``--sandbox systemd``, see ``run``) or
    ``data_invalid`` (malformed CSV, a bad recipe);
 5. ``output_too_large``, and ``output_unreadable`` (an output directory the engine
    cannot read: a harness fault);
-6. the alignment outcomes (``table_missing``, ``different_rows``, ... from ``align``);
-7. ``values_not_comparable`` (from ``agreement``): a compared numeric column has cells one
-   side is missing or whose infinities differ; the agreement's ``not_comparable`` names
-   the columns, and its headline counts the cells;
+6. the alignment outcomes (``table_missing``, ``different_rows``, ... from ``align``), table
+   by table;
+7. ``values_not_comparable`` (from ``agreement``): a compared column has cells that only one
+   side is missing; the agreement's ``not_comparable`` lists them by column;
 8. informational: ``modified_input`` (a side's function modified its input;
    ``sizes[].sides.<x>.modified_input`` says which), ``extract_outweighs_call`` (a side's
-   ``extract(result)``, which the speed ratio leaves out, took longer than a call:
-   ``sizes[].sides.<x>.extract_outweighs_call`` says which; see ``extract_scale``),
+   ``extract(result)``, which the time per call leaves out, took longer than a call:
+   ``sizes[].sides.<x>.extract_outweighs_call`` says which),
    ``warned`` (a side raised warnings during its calls: ``sizes[].sides.<x>.warnings``),
    and ``stochastic_monte_carlo`` when either side is stochastic.
 
@@ -144,12 +138,12 @@ from typing import Any
 import numpy as np
 
 from . import __version__
-from .agreement import AgreementReport
+from .agreement import AgreementReport, digits_json, key_json
 from .align import AlignmentReport, _datetime_text
 from .frame import Column, Frame, _effective_mask, _first_appearance, fingerprint, value_fingerprint
 from .timing import SpeedResult
 
-RECORD_VERSION = 1
+RECORD_VERSION = 2
 TEXT_MAX = 4096  # error tracebacks and log tails, in characters
 LABELS_SHOWN = 5
 STATUSES = (
@@ -201,17 +195,6 @@ def truncate(text: str | None, limit: int = TEXT_MAX) -> str | None:
     return "...\n" + text[-(limit - 4) :]
 
 
-def cell_json(v: Any) -> Any:
-    """A key or cell value: floats as repr strings, everything else as is."""
-    if isinstance(v, np.generic):
-        v = v.item()
-    return repr(v) if isinstance(v, float) else v
-
-
-def key_json(key: tuple | None) -> list | None:
-    return None if key is None else [cell_json(v) for v in key]
-
-
 # ---------------------------------------------------------------- alignment and speed
 
 
@@ -224,11 +207,11 @@ def alignment_json(rep: AlignmentReport) -> dict:
                 "name": t.name,
                 "keys": list(t.keys),
                 "value_columns": list(t.value_columns),
-                "value_kinds": dict(t.value_kinds),
                 "only_a_columns": list(t.only_a_columns),
                 "only_b_columns": list(t.only_b_columns),
                 "ambiguous": {s: list(v) for s, v in t.ambiguous.items()},
                 "type_mismatch": {n: list(v) for n, v in t.type_mismatch.items()},
+                "row_labels": list(t.row_labels),
                 "aligned_rows": len(t.key_values),
                 "rows_only_a": t.rows_only_a,
                 "rows_only_b": t.rows_only_b,
@@ -245,8 +228,8 @@ def alignment_json(rep: AlignmentReport) -> dict:
     return to_json_safe(
         {
             "tables": tables,
-            "only_a_tables": list(rep.only_a_tables),
-            "only_b_tables": list(rep.only_b_tables),
+            "only_a_tables": dict(rep.only_a_tables),
+            "only_b_tables": dict(rep.only_b_tables),
             "mappings": mappings,
             "outcomes": list(rep.outcomes),
         }
@@ -254,27 +237,12 @@ def alignment_json(rep: AlignmentReport) -> dict:
 
 
 def speed_json(res: SpeedResult, scrub: Callable[[str], str | None] | None = None) -> dict:
-    """The speed result without directories. A NaN ratio (no rounds) or a NaN interval
-    (one round) is written as null, and without an interval there is no reading (null).
-    ``scrub`` hides local paths in the protocol's stop errors."""
-    lo, hi = res.ci95
-    ci = [lo, hi] if math.isfinite(lo) and math.isfinite(hi) else None
-    protocol = to_json_safe(res.protocol)
+    """The speed measurement. ``scrub`` hides local paths in the protocol's stop errors."""
+    out = to_json_safe(asdict(res))
     if scrub is not None:
-        for err in protocol.get("stop_errors") or []:
+        for err in out["protocol"].get("stop_errors") or []:
             err["message"] = scrub(err.get("message") or "")
-    return to_json_safe(
-        {
-            "ratio": res.ratio if math.isfinite(res.ratio) else None,
-            "ci95": ci,
-            "reading": res.reading if ci is not None else None,
-            "pairs": res.pairs,
-            "rounds": list(res.rounds),
-            "a": asdict(res.a),
-            "b": asdict(res.b),
-            "protocol": protocol,
-        }
-    )
+    return out
 
 
 # ---------------------------------------------------------------- extracts
@@ -340,9 +308,9 @@ def extract_tables(tables: Mapping[str, Frame], *, max_rows: int, max_bytes: int
 
 
 def worst_rows(rep: AlignmentReport, agreement: AgreementReport) -> list[dict]:
-    """Per compared numeric column, the rows with the fewest digits of agreement (below the
-    cap) that ``agreement`` (``compare(rep)``) kept, as ``{key, a, b, digits}`` with values
-    as repr strings."""
+    """Per compared numeric column, the rows with the fewest digits of agreement that
+    ``agreement`` (``compare(rep)``) kept, as ``{key, a, b, digits}`` with values as repr
+    strings."""
     out: list[dict] = []
     for t, ta in zip(rep.tables, agreement.tables, strict=True):
         for c in ta.columns:
@@ -354,7 +322,7 @@ def worst_rows(rep: AlignmentReport, agreement: AgreementReport) -> list[dict]:
                     "key": key_json(t.key_values[i] if i < len(t.key_values) else None),
                     "a": repr(float(a[i])),
                     "b": repr(float(b[i])),
-                    "digits": d,
+                    "digits": digits_json(d),
                 }
                 for i, d in c.worst_rows
             ]
@@ -554,29 +522,13 @@ def clean_ns(x: object) -> list[float]:
     return out
 
 
-def extract_scale(side: object, speed_side: object) -> tuple[float, float | None, bool] | None:
-    """A side's ``extract(result)`` time and its call's (medians, ns), and whether they are
-    warm: from the speed measurement's samples when there is one, else from each process's
-    first call. None when the side has no extract time; the call time is None if unknown."""
-    sp = speed_side if isinstance(speed_side, Mapping) else {}
-    warm = clean_ns(sp.get("extract_ns"))
-    if warm:
-        calls = clean_ns(sp.get("per_call_ns"))
-        return statistics.median(warm), statistics.median(calls) if calls else None, True
-    sd = side if isinstance(side, Mapping) else {}
-    first = clean_ns(sd.get("extract_ns"))
-    if first:
-        calls = clean_ns(sd.get("first_call_ns"))
-        return statistics.median(first), statistics.median(calls) if calls else None, False
-    return None
-
-
-def extract_outweighs_call(side: object, speed_side: object) -> bool:
-    """True when the side's warm extract() took longer than one of its warm calls
-    (``extract_scale``). First calls are no evidence: their one-off costs (loading a
+def extract_outweighs_call(speed_side: object) -> bool:
+    """True when a side's extract() took longer than one of its calls (medians of the speed
+    measurement's samples). First calls are no evidence: their one-off costs (loading a
     namespace in extract, say) differ."""
-    sc = extract_scale(side, speed_side)
-    return sc is not None and sc[2] and sc[1] is not None and sc[0] > sc[1]
+    samples = speed_side if isinstance(speed_side, Mapping) else {}
+    extract, calls = clean_ns(samples.get("extract_ns")), clean_ns(samples.get("per_call_ns"))
+    return bool(extract and calls) and statistics.median(extract) > statistics.median(calls)
 
 
 # ---------------------------------------------------------------- the record

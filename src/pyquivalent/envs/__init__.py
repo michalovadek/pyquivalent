@@ -44,13 +44,13 @@ def build_environment(
 ) -> Environment:
     """Build (or reuse from ``cache``) the environment for ``side``.
 
-    Installer output is appended to ``log``; the launch's working directory is
-    ``log``'s directory. Raises :class:`InstallError` for user-caused failures and
-    :class:`InfraError` for network or service failures. When ``sandbox`` isolates the
-    sides, everything that runs the side's code (installers, ``describe``, the package
-    listing) runs in units of ``side_name`` (:class:`~.common.Confinement`), the build lives
-    in the side's own area and nothing is cached across runs; an existing environment
-    (``environment``) cannot be used then.
+    Installer output is appended to ``log``. Raises :class:`InstallError` for user-caused
+    failures, :class:`InfraError` for network or service failures and ``FileNotFoundError``
+    when uv or Rscript is not on this machine. When ``sandbox`` isolates the sides,
+    everything that runs the side's code (installers, ``describe``, the package listing) runs
+    in units of ``side_name`` (:class:`~.common.Confinement`), the build lives in the side's
+    own area and nothing is cached across runs; an existing environment (``environment``)
+    cannot be used then.
     """
     cache, log = Path(cache), Path(log)
     log.parent.mkdir(parents=True, exist_ok=True)

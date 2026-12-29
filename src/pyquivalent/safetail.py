@@ -1,4 +1,4 @@
-"""The end of a text without a fragment at its start (no imports: usable everywhere).
+"""The end of a text without a fragment at its start (no package imports).
 
 Text kept by its end (stderr tails, installer logs) later passes through a scrubber that
 hides local paths such as the home directory. A path the cut runs through would arrive as

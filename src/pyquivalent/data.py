@@ -1,8 +1,8 @@
-"""Data materialisation: generators, bundled certified datasets, CSV files and URLs.
+"""Data materialisation: generators, CSV files and URLs.
 
 **CSV files and URLs.** The data info records where the data came from without local
 paths: the basename of a file (a relative path was resolved against the submission
-file's directory when it was loaded), or the URL with any credentials hidden, plus
+file's directory when it was loaded), or the URL (one with credentials is refused), plus
 ``file_sha256``, a fingerprint of the bytes read. A URL's info also records
 ``fetched_at`` (when the bytes were downloaded) and ``cache_hit`` (whether they came from
 the download cache).
@@ -32,7 +32,6 @@ import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from importlib import resources
 from pathlib import Path
 from typing import Any, Literal
 
@@ -40,18 +39,11 @@ import numpy as np
 
 from . import generators
 from .errors import InfraError
-from .frame import Column, Frame, fingerprint, value_fingerprint
+from .frame import INT32_MAX, INT32_MIN, Column, Frame, fingerprint, value_fingerprint
 from .publish import basename, redact
 
 MAX_DOWNLOAD_BYTES = 100 * 2**20
 FETCH_TIMEOUT_S = 60.0
-_INT32_MIN, _INT32_MAX = -(2**31), 2**31 - 1
-
-# name -> (data CSV, certified CSV), both package data under pyquivalent.datasets
-DATASETS: dict[str, tuple[str, str]] = {
-    "nist/longley": ("nist_longley.csv", "nist_longley_certified.csv"),
-    "nist/filip": ("nist_filip.csv", "nist_filip_certified.csv"),
-}
 
 
 class DataTooLarge(ValueError):
@@ -60,8 +52,8 @@ class DataTooLarge(ValueError):
 
 @dataclass(frozen=True)
 class DataSpec:
-    kind: Literal["generator", "dataset", "csv"]
-    source: str  # the generator ("cross_section/v1"), dataset ("nist/longley"), path or URL
+    kind: Literal["generator", "csv"]
+    source: str  # the generator ("cross_section/v1"), or a path or URL
     params: Mapping = field(default_factory=dict)
     seed: int = 1
     sizes: tuple[int, ...] = (10_000,)
@@ -70,8 +62,9 @@ class DataSpec:
 @dataclass(frozen=True)
 class Materialized:
     frame: Frame
-    certified: Frame | None  # columns term, value (and std_error for NIST datasets)
-    info: dict  # kind, id, params, seed, fingerprint, value_fingerprint, nrows, ncols
+    # kind, id, params, seed, fingerprint, value_fingerprint, nrows and ncols; for CSV input
+    # also file_sha256, and for a URL fetched_at and cache_hit
+    info: dict
 
 
 def _column(name: str, cells: list[str]) -> Column:
@@ -89,7 +82,7 @@ def _column(name: str, cells: list[str]) -> Column:
     except ValueError:
         ints = None
     if ints is not None and present:
-        if min(ints) < _INT32_MIN or max(ints) > _INT32_MAX:  # floats, parsed from the text
+        if min(ints) < INT32_MIN or max(ints) > INT32_MAX:  # floats, parsed from the text
             return Column(name, "float64", fill([float(c) for c in present], np.float64), out_mask)
         return Column(name, "int32", fill(ints, np.int32), out_mask)
     try:
@@ -112,7 +105,10 @@ def _column(name: str, cells: list[str]) -> Column:
 def load_csv(text: str, name: str = "data") -> Frame:
     """Parse CSV text (header row required) into a Frame with inferred column types."""
     reader = csv.reader(io.StringIO(text.lstrip("\ufeff"), newline=""))
-    numbered = [(reader.line_num, row) for row in reader]
+    try:
+        numbered = [(reader.line_num, row) for row in reader]
+    except csv.Error as exc:  # such as a cell over the csv module's limit
+        raise ValueError(f"CSV line {reader.line_num}: {exc}") from None
     if not numbered:
         raise ValueError("CSV is empty")
     header, body = numbered[0][1], numbered[1:]
@@ -130,11 +126,6 @@ def load_csv(text: str, name: str = "data") -> Frame:
 
     cols = [_column(h, [r[i] for r in rows]) for i, h in enumerate(header)]
     return Frame(name, tuple(cols))
-
-
-def _read_package_csv(filename: str, name: str) -> Frame:
-    text = resources.files("pyquivalent.datasets").joinpath(filename).read_text(encoding="utf-8")
-    return load_csv(text, name)
 
 
 # ---------------------------------------------------------------- fetching URLs
@@ -288,9 +279,7 @@ def _check_rows(nrows: int, max_rows: int) -> None:
 
 
 def materialize(spec: DataSpec, size: int, *, cache: Path, max_rows: int) -> Materialized:
-    """Build the Frame for one size. Datasets and CSV input ignore `size`. ``certified`` is
-    a dataset's certified values, else None."""
-    certified: Frame | None = None
+    """Build the Frame for one size; a CSV source ignores ``size``."""
     params: Any = dict(spec.params)
     ident: str | None
     seed: int | None = spec.seed
@@ -299,13 +288,6 @@ def materialize(spec: DataSpec, size: int, *, cache: Path, max_rows: int) -> Mat
         _check_rows(size, max_rows)
         gen = generators.generate(spec.source, spec.params, size, spec.seed)
         frame, params, ident = gen.frame, gen.params, spec.source
-    elif spec.kind == "dataset":
-        if spec.source not in DATASETS:
-            raise ValueError(f"unknown dataset {spec.source!r}; available: {', '.join(DATASETS)}")
-        data_file, cert_file = DATASETS[spec.source]
-        frame = _read_package_csv(data_file, "data")
-        certified = _read_package_csv(cert_file, "certified")
-        ident, seed = spec.source, None
     elif spec.kind == "csv":
         location, seed = spec.source, None
         if location.startswith(("http://", "https://")):
@@ -329,4 +311,4 @@ def materialize(spec: DataSpec, size: int, *, cache: Path, max_rows: int) -> Mat
         "ncols": len(frame.columns),
         **source,
     }
-    return Materialized(frame, certified, info)
+    return Materialized(frame, info)

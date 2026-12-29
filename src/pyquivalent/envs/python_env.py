@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from ..publish import published_source, redact
-from ..submission import Side
+from ..submission import Side, _pkg_name
 from ..submission import _norm as submission_norm
 from ..worker import Launch
 from . import asof
@@ -42,11 +42,11 @@ from .common import (
     build_and_describe,
     cache_key,
     describe_env,
-    environment,
     install_failure,
     launch_env,
     manifest,
     run_logged,
+    tail,
     today_utc,
 )
 
@@ -82,16 +82,11 @@ def exclude_newer(d: date) -> str:
     return f"{(d + timedelta(days=1)).isoformat()}T00:00:00Z"
 
 
-def _req_name(req: str) -> str:
-    m = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", req)
-    return _norm(m.group(1)) if m else req
-
-
 def requirements(side: Side) -> list[str]:
     """The side's packages and inferred packages, plus numpy and the frame library unless
     the side already names them."""
     reqs = {r.strip() for r in (*side.packages, *side.inferred)}
-    named = {_req_name(r) for r in reqs}
+    named = {_pkg_name(r, "python") for r in reqs}
     reqs |= {p for p in ("numpy", side.frame or "pandas") if p not in named}
     return sorted(reqs)
 
@@ -135,8 +130,8 @@ def check_runs(exe: Path, cache: Path) -> None:
     """Fail clearly if the machine won't start programs from the cache.
 
     Some machines block programs under some directories (seen on Windows: anywhere under
-    %LOCALAPPDATA% except Temp, which holds the default cache). uv would then fail with a
-    bare "Access is denied"; this is the machine's setup, not the submission's fault.
+    %LOCALAPPDATA% except Temp). uv would then fail with a bare "Access is denied"; this is
+    the machine's setup, not the submission's fault.
     """
     try:
         subprocess.run(
@@ -171,7 +166,7 @@ def _uv_query(uv: Path, args: list[str], confine: Confinement | None = None) -> 
     except subprocess.TimeoutExpired:
         raise InfraError(f"uv {' '.join(args[:2])} timed out after {QUERY_TIMEOUT_S} s") from None
     if proc.returncode != 0:
-        raise InstallError(f"uv {' '.join(args[:2])} failed:\n{proc.stderr}", proc.stderr)
+        raise InstallError(f"uv {' '.join(args[:2])} failed:\n{tail(proc.stderr)}", proc.stderr)
     return proc.stdout
 
 
@@ -228,14 +223,14 @@ def build(
     reqs = requirements(side)
     if any(r.startswith("-") for r in reqs):
         raise InstallError(f"package names can't start with '-': {reqs}")
-    python, fallback = (side.python, False) if side.python else asof.python_choice(reqs, as_of)
+    python = side.python or asof.python_choice(reqs, as_of)
     index = repos()
     stamp = (as_of or today_utc()).isoformat()
     key = cache_key("python", python, reqs, stamp, index)
     if confine is not None:
         return _build_confined(
-            uv, reqs, python=python, fallback=fallback, index=index, as_of=as_of, key=key,
-            threads=threads, log=log, confine=confine,
+            uv, reqs, python=python, index=index, as_of=as_of, key=key, threads=threads,
+            log=log, confine=confine,
         )  # fmt: skip
     target = cache / "envs" / f"py-{key[:KEY_CHARS]}"
     work = target.parent  # build_cached creates it
@@ -269,7 +264,7 @@ def build(
 
     def make_launch() -> Launch:
         env = launch_env(threads, drop=_SIDE_DROP, VIRTUAL_ENV=str(target), PATH=path)
-        return Launch("python", exe, env, log.parent)
+        return Launch("python", exe, env)
 
     _, launch, desc = build_and_describe(target, install, log=log, make_launch=make_launch)
     m = manifest(
@@ -279,16 +274,11 @@ def build(
         packages=packages(uv, target),
         requested=reqs,
         resolved_python=python,
-        resolved_python_fallback=fallback,
         repos=index,
         as_of=as_of,
-        managed=True,
         threads=threads,
-        executable=exe,
-        env_dir=target,
-        key=key,
     )
-    return environment("python", launch, m)
+    return Environment(launch, manifest=m, as_of=m["as_of"])
 
 
 def _build_confined(
@@ -296,7 +286,6 @@ def _build_confined(
     reqs: list[str],
     *,
     python: str,
-    fallback: bool,
     index: str,
     as_of: date | None,
     key: str,
@@ -347,7 +336,6 @@ def _build_confined(
         "python",
         exe,
         launch_env(threads, drop=_SIDE_DROP, VIRTUAL_ENV=str(target), PATH=path),
-        log.parent,
     )
     desc = describe_env(launch, confine=confine)
     m = manifest(
@@ -357,16 +345,11 @@ def _build_confined(
         packages=packages(side_uv, target, confine),
         requested=reqs,
         resolved_python=python,
-        resolved_python_fallback=fallback,
         repos=index,
         as_of=as_of,
-        managed=True,
         threads=threads,
-        executable=exe,
-        env_dir=target,
-        key=key,
     )
-    return environment("python", launch, m)
+    return Environment(launch, manifest=m, as_of=m["as_of"])
 
 
 def _python_at(location: str) -> Path:
@@ -383,7 +366,7 @@ def unmanaged(side: Side, *, threads: int, log: Path) -> Environment:
     """An existing interpreter, used as is: nothing is installed."""
     env_spec = side.environment or "current"
     exe = Path(sys.executable) if env_spec == "current" else _python_at(env_spec)
-    launch = Launch("python", exe, launch_env(threads), log.parent)
+    launch = Launch("python", exe, launch_env(threads))
     desc = describe_env(launch)
     try:
         pkgs = packages(find_uv(), exe)
@@ -397,8 +380,6 @@ def unmanaged(side: Side, *, threads: int, log: Path) -> Environment:
         implementation=desc.get("implementation"),
         packages=pkgs,
         requested=sorted({*side.packages, *side.inferred}),
-        managed=False,
         threads=threads,
-        executable=exe,
     )
-    return environment("python", launch, m)
+    return Environment(launch, manifest=m, as_of=None)

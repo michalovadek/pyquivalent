@@ -35,7 +35,7 @@ from pathlib import Path
 
 from ..frame import r_literal
 from ..publish import published_source
-from ..submission import Side
+from ..submission import SHA, Side
 from ..worker import Launch
 from . import rig
 from .common import (
@@ -48,12 +48,12 @@ from .common import (
     build_cached,
     cache_key,
     describe_env,
-    environment,
     install_failure,
     launch_env,
     manifest,
     rmtree,
     run_logged,
+    tail,
     today_utc,
 )
 
@@ -66,7 +66,6 @@ PPM_LAG = timedelta(days=3)
 BOOT_TIMEOUT_S = 1200
 INSTALL_TIMEOUT_S = 3600
 PROBE_TIMEOUT_S = 120
-_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def _version_key(path: Path) -> tuple[int, ...]:
@@ -221,7 +220,7 @@ def _probe(rscript: Path, cache: Path, log: Path) -> _R:
             if len(parts) >= 6 and code == 0:
                 minor, arch, platform, library, full = parts[1:6]
                 return _R(rscript, minor, full, arch, platform, library, profile, environ, rhome)
-    raise InfraError(f"Rscript at {rscript} does not run (exit {code})", out)
+    raise InfraError(f"Rscript at {rscript} does not run (exit {code})\n{tail(out)}".rstrip())
 
 
 # ---------------------------------------------------------------- pak
@@ -325,7 +324,7 @@ def _packages(desc: dict) -> list[dict]:
             "name": text(p.get("name")),
             "version": text(p.get("version")),
             "source": shown,
-            "sha": sha if sha and _SHA.fullmatch(sha) else None,
+            "sha": sha if sha and SHA.fullmatch(sha) else None,
             "library": library,
         }
         if base is not None:
@@ -423,7 +422,7 @@ def build(
         return {"repos": m.group(1) if m else None}
 
     def make_launch() -> Launch:
-        return Launch("r", r.rscript, _isolated_env(r, target, threads), log.parent)
+        return Launch("r", r.rscript, _isolated_env(r, target, threads))
 
     info, launch, desc = build_and_describe(target, install, log=log, make_launch=make_launch)
     m = manifest(
@@ -436,13 +435,9 @@ def build(
         resolved_r_fallback=fallback,
         repos=info.get("repos"),
         as_of=as_of,
-        managed=True,
         threads=threads,
-        executable=r.rscript,
-        env_dir=target,
-        key=key,
     )
-    return environment("r", launch, m)
+    return Environment(launch, manifest=m, as_of=m["as_of"])
 
 
 def _build_confined(
@@ -499,7 +494,7 @@ def _build_confined(
         repos = m.group(1) if m else None
     else:
         confine.sandbox.give(confine.side, lib)
-    launch = Launch("r", r.rscript, _isolated_env(r, lib, threads), log.parent)
+    launch = Launch("r", r.rscript, _isolated_env(r, lib, threads))
     desc = describe_env(launch, confine=confine)
     m = manifest(
         language="r",
@@ -511,13 +506,9 @@ def _build_confined(
         resolved_r_fallback=fallback,
         repos=repos,
         as_of=as_of,
-        managed=True,
         threads=threads,
-        executable=r.rscript,
-        env_dir=lib,
-        key=key,
     )
-    return environment("r", launch, m)
+    return Environment(launch, manifest=m, as_of=m["as_of"])
 
 
 def _rscript_at(location: str) -> Path:
@@ -536,7 +527,7 @@ def unmanaged(side: Side, *, threads: int, log: Path) -> Environment:
     rscript = find_rscript() if env_spec == "current" else _rscript_at(env_spec)
     rhome = rhome_for(rscript)
     env = launch_env(threads, **({"RHOME": rhome} if rhome is not None else {}))
-    launch = Launch("r", rscript, env, log.parent)
+    launch = Launch("r", rscript, env)
     desc = describe_env(launch)
     m = manifest(
         language="r",
@@ -544,8 +535,6 @@ def unmanaged(side: Side, *, threads: int, log: Path) -> Environment:
         implementation="R",
         packages=_packages(desc),
         requested=sorted({*side.packages, *side.inferred}),
-        managed=False,
         threads=threads,
-        executable=rscript,
     )
-    return environment("r", launch, m)
+    return Environment(launch, manifest=m, as_of=None)

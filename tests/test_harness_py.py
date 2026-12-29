@@ -149,12 +149,8 @@ def test_ready_and_call_roundtrip(procs, work) -> None:
     """
     p, echo = _launch(procs, work, code, gen.frame)
     ready = _ready(p)
-    assert ready["lang"] == "python"
-    assert ready["lang_version"] == platform.python_version()
-    res = ready["timer_resolution_ns"]
-    assert set(res) == {"wall", "cpu"}
-    assert isinstance(res["wall"], int) and res["wall"] > 0
-    assert isinstance(res["cpu"], int) and res["cpu"] > 0
+    assert set(ready) == {"event", "timer_resolution_ns", "data_load_ns", "code_load_ns"}
+    assert isinstance(ready["timer_resolution_ns"], int) and ready["timer_resolution_ns"] > 0
     assert isinstance(ready["data_load_ns"], int) and ready["data_load_ns"] > 0
     assert isinstance(ready["code_load_ns"], int) and ready["code_load_ns"] > 0
     assert (echo / "manifest.json").is_file()
@@ -162,9 +158,7 @@ def test_ready_and_call_roundtrip(procs, work) -> None:
     save = work / "out"
     ev = _call(p, 3, save)
     assert ev["event"] == "result", ev
-    assert ev["n"] == 3
     assert isinstance(ev["wall_ns"], int) and ev["wall_ns"] > 0
-    assert isinstance(ev["cpu_ns"], int) and ev["cpu_ns"] >= 0
     assert ev["same_as_first"] is True
     assert ev["variant_dir"] is None
     assert ev["modified_input"] is False
@@ -758,6 +752,11 @@ import warnings
 
 warnings.warn("at load")  # raised while loading: in the log only, not in an event
 
+class Name:
+    def __str__(self):  # called when the harness makes the tables: in the log only
+        warnings.warn("converting")
+        return "x1"
+
 def run(data):
     warnings.warn("careful:   x")
     warnings.warn("careful: x")  # the same text once whitespace is collapsed: listed once
@@ -765,7 +764,7 @@ def run(data):
     with warnings.catch_warnings():  # what the side's own filters hide is not reported
         warnings.simplefilter("ignore")
         warnings.warn("hidden")
-    return data[["x1"]]
+    return {Name(): data["x1"]}
 """
 
 
@@ -779,6 +778,8 @@ def test_call_warnings_are_reported_once_each(procs, work):
     # an event carries only warnings no earlier event reported
     ev = _call(p)
     assert ev["event"] == "result" and ev["warnings"] == [], ev
+    _exit(p)
+    assert "UserWarning: converting" in p.stderr
 
 
 def test_warnings_are_capped_and_cut(procs, work):

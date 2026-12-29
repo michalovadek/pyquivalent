@@ -16,6 +16,32 @@ the user code prints, even from C, can reach the protocol channel. Descriptor 0 
 likewise duplicated for reading commands and replaced by the null device. numpy is
 imported only after that, so a missing numpy is reported as a load error.
 
+The engine (``pyquivalent.worker``) sends one command per line on stdin: JSON here, an R
+``list(...)`` literal for ``harness.R``, whose protocol is otherwise the same. The harness
+sends ``ready`` once it has loaded, then answers each command with one event.
+
+Commands:
+
+- ``{"cmd": "call", "n": k, "save": dir}``: k timed calls of ``run``, each on a fresh copy
+  of the data, then ``extract`` on the last result. The tables are written to ``save``
+  unless it is empty or absent. Answered by ``result`` or ``error``.
+- ``{"cmd": "exit"}``: answered by ``bye``, then exit status 0. The end of stdin also ends
+  the harness, without a ``bye``.
+
+Events:
+
+- ``ready``: ``timer_resolution_ns``, ``data_load_ns``, ``code_load_ns``;
+- ``result``: ``wall_ns`` (the k calls together), ``extract_ns`` (null without
+  ``extract``), ``same_as_first`` (whether the tables equal the process's first ones),
+  ``variant_dir`` (where tables that differ were written, at most ``MAX_VARIANTS`` times,
+  else null), ``modified_input`` (checked once per process, else null), ``warnings`` (new
+  since the last ``result``) and ``warnings_capped``;
+- ``error``: ``phase``, ``kind``, ``message`` and ``traceback`` (or null). Phase ``load``
+  ends the harness with status 3; after any other it keeps serving. In the phases ``call``
+  and ``extract`` the kind is ``exception``, ``unsupported`` (a return value that cannot
+  become tables) or, in ``call`` only, ``harness`` (the harness itself failed). The phases
+  ``load`` and ``protocol`` (a command it cannot carry out) have no kind.
+
 Results become tables. A pandas index becomes key columns unless it is unnamed and
 integer-typed (positional: a RangeIndex or a filtered one), so the schema never depends
 on which rows a filter kept. Table names and column names must be unique.
@@ -727,20 +753,19 @@ def _fresh_copy(kind, frame):
 # run: the protocol session
 
 
-def _resolution(clock, reads=1000, limit_ns=2 * 10**9):
-    """Minimum positive delta between consecutive reads (keeps reading until one tick)."""
-    best = 0
-    prev = clock()
-    count = 0
-    start = time.perf_counter_ns()
+def _timer_resolution_ns():
+    """The smallest positive step between consecutive clock reads: at least 1000 reads,
+    then on until the clock ticks, for at most 2 s."""
+    best = count = 0
+    start = prev = time.perf_counter_ns()
     while True:
-        cur = clock()
+        cur = time.perf_counter_ns()
         delta = cur - prev
         if delta > 0 and (best == 0 or delta < best):
             best = delta
         prev = cur
         count += 1
-        if count >= reads and (best > 0 or time.perf_counter_ns() - start > limit_ns):
+        if count >= 1000 and (best > 0 or cur - start > 2 * 10**9):
             return best
 
 
@@ -771,8 +796,7 @@ class Session:
         self.variants = 0
         self.input_checked = False
 
-        wall_res = _resolution(time.perf_counter_ns)
-        cpu_res = _resolution(time.process_time_ns)
+        timer_resolution_ns = _timer_resolution_ns()
         try:
             lib = importlib.import_module(self.kind)
         except ImportError as exc:
@@ -808,17 +832,17 @@ class Session:
                 "def extract(result): return f(result)\n"
             )
         self.extract = extract if own else None
-        # From here on, every warning Python shows is also noted: what the side's own
-        # filters hide is not noted, and load-time warnings stay in the log only.
+        # While run or extract runs, every warning Python shows is also noted: what the
+        # side's own filters hide is not noted, and warnings raised while loading or by the
+        # harness's own conversions stay in the log only.
+        self.noting = False
         self.warnings_seen = []
         self.warnings_new = []
         self.warnings_capped = False
         _note_shown_warnings(self)
         self.ready = {
             "event": "ready",
-            "lang": "python",
-            "lang_version": platform.python_version(),
-            "timer_resolution_ns": {"wall": wall_res, "cpu": cpu_res},
+            "timer_resolution_ns": timer_resolution_ns,
             "data_load_ns": data_load_ns,
             "code_load_ns": code_load_ns,
         }
@@ -858,25 +882,24 @@ class Session:
         copies = [_fresh_copy(self.kind, self.master) for _ in range(n)]
         gc.collect()  # before every sample, on both sides
         run, seed, result = self.run, self.seed, None
+        self.noting = True
         try:
             if self.stochastic:
                 w0 = time.perf_counter_ns()
-                c0 = time.process_time_ns()
                 for data in copies:
                     random.seed(seed)
                     np.random.seed(seed)
                     result = run(data)
-                c1 = time.process_time_ns()
                 w1 = time.perf_counter_ns()
             else:
                 w0 = time.perf_counter_ns()
-                c0 = time.process_time_ns()
                 for data in copies:
                     result = run(data)
-                c1 = time.process_time_ns()
                 w1 = time.perf_counter_ns()
         except (Exception, SystemExit) as exc:
             return _error_event("call", "exception", exc, traceback.format_exc())
+        finally:
+            self.noting = False
 
         modified = None  # checked before extract runs: what extract does is not the call's
         if not self.input_checked:
@@ -885,12 +908,15 @@ class Session:
         extract_ns, phase, prefix = None, "call", ""
         if self.extract is not None:
             phase, prefix = "extract", "extract(result) "
+            self.noting = True
             try:
                 e0 = time.perf_counter_ns()
                 result = self.extract(result)
                 extract_ns = time.perf_counter_ns() - e0
             except (Exception, SystemExit) as exc:
                 return _error_event("extract", "exception", exc, traceback.format_exc())
+            finally:
+                self.noting = False
         try:
             tables = convert_result(result)
         except UnsupportedReturn as exc:
@@ -915,9 +941,7 @@ class Session:
             variant_dir = target
         return {
             "event": "result",
-            "n": n,
             "wall_ns": w1 - w0,
-            "cpu_ns": c1 - c0,
             "extract_ns": extract_ns,
             "same_as_first": same,
             "variant_dir": variant_dir,
@@ -928,7 +952,8 @@ class Session:
 
 
 def _note_shown_warnings(session):
-    """Note each warning Python shows in ``session``, then show it as before (stderr)."""
+    """Note each warning Python shows while ``session.noting``, then show it as before
+    (stderr)."""
     shown = warnings.showwarning
 
     def show(
@@ -939,8 +964,9 @@ def _note_shown_warnings(session):
         file: Any = None,
         line: Any = None,
     ) -> None:
-        with contextlib.suppress(Exception):  # noting never changes what the code does
-            session.note_warning(category, message)
+        if session.noting:
+            with contextlib.suppress(Exception):  # noting never changes what the code does
+                session.note_warning(category, message)
         shown(message, category, filename, lineno, file, line)
 
     # replacing showwarning is the documented hook; the stub declares it a plain function

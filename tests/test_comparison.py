@@ -35,14 +35,15 @@ def _proc(first: str | None, variants: tuple[str, ...] = (), same: bool = True) 
     return {"first": first, "variants": list(variants), "same": same}
 
 
-def test_self_agreement_counts_cells_without_digits(tmp_path: Path) -> None:
+def test_self_agreement_counts_missing_and_infinite_cells(tmp_path: Path) -> None:
     cmp = _out(tmp_path, {
         "p0/first": _se_frame([0.1, 0.2, 0.3]),
         "p0/variant_1": _se_frame([0.1, 0.0, np.inf], [False, True, False]),
     })  # fmt: skip
     sa = cmp.self_agreement("a", [_proc("p0/first", ("p0/variant_1",), same=False)], None)
     assert sa == {
-        "varied": True, "min_digits": 16.0, "variants": 1, "processes": 1, "not_comparable": 2,
+        "varied": True, "min_digits": "-inf", "mismatches": 0, "not_comparable": 1,
+        "variants": 1, "processes": 1,
     }  # fmt: skip
 
 
@@ -132,7 +133,8 @@ def test_identical_processes_reuse_the_full_self_comparison(tmp_path: Path, monk
     sa = cmp.self_agreement("a", [_proc(f"p{i}/first") for i in range(3)], None)
     assert calls == [1]  # one alignment of the base with itself, reused
     assert sa == {
-        "varied": False, "min_digits": 16.0, "variants": 0, "processes": 3, "not_comparable": 0,
+        "varied": False, "min_digits": 16.0, "mismatches": 0, "not_comparable": 0,
+        "variants": 0, "processes": 3,
     }  # fmt: skip
     dup = Frame("result", (
         Column("term", "string", np.array([0, 0], dtype=np.int32), None, ("x1",)),

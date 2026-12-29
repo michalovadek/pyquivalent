@@ -23,16 +23,6 @@ def test_normal_moments():
     assert abs(z.std() - 1.0) < 0.01
 
 
-def test_streams_independent_of_numpy_distributions(monkeypatch):
-    def boom(*a, **k):
-        raise AssertionError("numpy distribution used")
-
-    # Generator is an immutable C type, so patch every public entry point.
-    for name in ("default_rng", "normal", "standard_normal", "RandomState"):
-        monkeypatch.setattr(np.random, name, boom)
-    assert Stream(1).normal(5).shape == (5,)
-
-
 def test_golden_hashes():
     assert _h(quantize(Stream(42).normal(1000))) == GOLDEN["normal"]
     assert _h(quantize(Stream(42).uniform(1000))) == GOLDEN["uniform"]

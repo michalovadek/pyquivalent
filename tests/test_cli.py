@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import functools
+import io
 import json
+import sys
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -101,11 +103,12 @@ def test_cli_runs_the_stages_and_prints_a_summary(
     capsys.readouterr()
     assert cli.main([*common, "--stage", "compare"]) == 0
     printed = capsys.readouterr().out
-    assert "size 1000" in printed and "digits" in printed and "B/A" in printed
+    assert "values compared" in printed and "median time per call" in printed
     assert "lstsq vs solve" in printed
     rec = json.loads((out / "record.json").read_text(encoding="utf-8"))
-    protocol = rec["sizes"][0]["speed"]["protocol"]
-    assert (protocol["warmups"], protocol["min_rounds"], protocol["pairs"]) == (1, 3, 1)
+    speed = rec["sizes"][0]["speed"]
+    protocol = speed["protocol"]
+    assert (protocol["warmups"], protocol["min_rounds"], speed["pairs"]) == (1, 3, 1)
     assert protocol["max_rounds"] == 3  # quick means 3 rounds, however noisy the machine
     assert rec["submission"]["normalized"]["data"]["sizes"] == [1000]
     assert rec["run"]["integrity"] == "shared-user" and rec["run"]["trigger"] == "local"
@@ -272,75 +275,6 @@ def test_cli_compare_reports_a_damaged_raw_directory(tmp_path: Path, capsys, mon
         assert "Traceback" not in err and "cannot compare" in err
 
 
-def test_summary_shows_threads_per_side() -> None:
-    from pyquivalent.summary import format_summary
-
-    side = {"language": "python", "language_version": "3.13.1", "install": {"status": "ok"},
-            "resolved": [], "threads": 4}  # fmt: skip
-    text = format_summary({"run": {}, "submission": {}, "sizes": [],
-                           "sides": {"a": side, "b": {**side, "threads": 1}}})  # fmt: skip
-    lines = text.splitlines()
-    assert any(x.startswith("A  Python 3.13.1, 4 threads:") for x in lines)
-    assert any(x.startswith("B  Python 3.13.1, 1 thread:") for x in lines)
-
-
-def _extract_line(size: dict) -> str | None:
-    from pyquivalent.summary import format_summary
-
-    rec = {"run": {}, "submission": {}, "sides": {}, "sizes": [{"size": 1000, **size}]}
-    lines = [x for x in format_summary(rec).splitlines() if x.lstrip().startswith("extract ")]
-    return lines[0].split(None, 1)[1] if lines else None
-
-
-def test_summary_shows_extract_time_against_the_call() -> None:
-    # warm samples when there was a speed measurement
-    speed = {"a": {"extract_ns": [2_000_000, 3_000_000, 2_500_000], "per_call_ns": [10e6]},
-             "b": {"extract_ns": [], "per_call_ns": [1e6]}}  # fmt: skip
-    sides = {"a": {"status": "ok", "extract_ns": [9e6]}, "b": {"status": "ok", "extract_ns": []}}
-    assert _extract_line({"speed": speed, "sides": sides}) == (
-        "A 2.5 ms, 25% of a call; B none (not part of the speed ratio)"
-    )
-    # else each process's first call, said to be so
-    sides = {"a": {"status": "ok", "extract_ns": [523e6], "first_call_ns": [10_000]},
-             "b": {"status": "call_error", "extract_ns": []}}  # fmt: skip
-    assert _extract_line({"speed": None, "sides": sides}) == (
-        "A 523 ms (first call), 52,300x a call; B - (not part of the speed ratio)"
-    )
-    assert _extract_line({"sides": {"a": {"extract_ns": []}, "b": {"extract_ns": []}}}) is None
-
-
-@pytest.mark.parametrize("bad", [[10**400], ["x"], [-5], [True], "x", [float("nan")]])
-def test_summary_ignores_impossible_extract_times(bad) -> None:
-    # a record is untrusted on the site: nothing in it may break the text
-    sides = {"a": {"status": "ok", "extract_ns": bad}, "b": {"status": "ok", "extract_ns": []}}
-    speed = {"a": {"extract_ns": bad, "per_call_ns": bad}, "b": {}}
-    assert _extract_line({"speed": speed, "sides": sides}) is None
-
-
-@pytest.mark.parametrize(("ns", "text"), [(850, "850 ns"), (12_300, "12.3 us"),
-                                          (2.5e9, "2.5 s"), (4_000_000, "4 ms"),
-                                          (999.6, "1 us"), (999_600, "1 ms"),
-                                          (999_700_000, "1 s"), (1.5e12, "1,500 s")])  # fmt: skip
-def test_summary_extract_time_units(ns, text) -> None:
-    sides = {"a": {"status": "ok", "extract_ns": [ns]}, "b": {"status": "ok", "extract_ns": []}}
-    line = _extract_line({"sides": sides})
-    assert line is not None and line.startswith(f"A {text} (first call)")
-
-
-def test_summary_says_when_the_wanted_r_did_not_run() -> None:
-    from pyquivalent.summary import format_summary
-
-    side = {"language": "r", "language_version": "4.4.3", "install": {"status": "ok"},
-            "resolved": [], "threads": 1,
-            "resolved_r": "4.3", "resolved_r_fallback": True}  # fmt: skip
-    ok = {**side, "resolved_r_fallback": False}
-    text = format_summary({"run": {}, "submission": {}, "sizes": [],
-                           "sides": {"a": side, "b": ok}})  # fmt: skip
-    a, b = text.splitlines()[-2:]
-    assert a.startswith("A  R 4.4.3 (R 4.3 was wanted, but is not available here), 1 thread:")
-    assert b.startswith("B  R 4.4.3, 1 thread:")
-
-
 @pytest.mark.parametrize(
     ("given", "stages"),
     [
@@ -437,116 +371,28 @@ def test_cli_stage_keeps_the_traceback_of_a_real_error(
         cli.main(["run", str(valid), "--out", str(out), "--stage", "compare"])
 
 
-@pytest.mark.parametrize(("d", "text"), [(-0.03, "0.0"), (-0.2, "-0.2"), (14.56, "14.6"),
-                                         (None, "n/a")])  # fmt: skip
-def test_summary_digits_never_read_negative_zero(d, text) -> None:
-    # A difference just above the scale gives digits a hair below 0 (seen on NIST Filip):
-    # "-0.0" reads as a sign error. Real negative digits (down to -log10 2) keep their sign.
-    from pyquivalent.summary import _digits
+def test_cli_prints_the_bars_where_the_console_has_no_blocks(monkeypatch) -> None:
+    # output piped on Windows is cp1252: it has ± but no blocks
+    def shown(encoding: str) -> str:
+        raw = io.BytesIO()
+        monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding=encoding, newline=""))
+        cli._print("██░ 1 ± 2 Ω")
+        sys.stdout.flush()
+        return raw.getvalue().decode(encoding)
 
-    assert _digits(d) == text
-
-
-def _summary_lines(size: dict) -> list[str]:
-    from pyquivalent.summary import format_summary
-
-    rec = {"run": {}, "submission": {}, "sides": {}, "sizes": [{"size": 1000, **size}]}
-    return format_summary(rec).splitlines()
+    assert shown("utf-8") == "██░ 1 ± 2 Ω\n"
+    assert shown("cp1252") == "##. 1 ± 2 ?\n"
+    assert shown("ascii") == "##. 1 +/- 2 ?\n"
 
 
-def _col(name: str, worst: float | None, kind: str = "numeric", derived: bool = False) -> dict:
-    return {"column": name, "kind": kind, "derived": derived, "worst": worst}
-
-
-def _tables(**tables: list[dict]) -> list[dict]:
-    return [{"table": k, "columns": v, "se_scale_max_z": None} for k, v in tables.items()]
-
-
-def test_summary_shows_each_headline_column() -> None:
-    # A difference on purpose (HC1 against HC3): the headline is the SEs' 2.3 digits; the
-    # estimates' 14.6 is what makes the result readable.
-    head = {"digits": 2.3, "column": "std_error", "table": "result", "key": ["x1"],
-            "basis": "primary", "cells": 6, "with_digits": 6}  # fmt: skip
-    cols = [_col("term", None, kind="exact"), _col("estimate", 14.6), _col("std_error", 2.3),
-            _col("p_value", 3.0, derived=True)]  # fmt: skip
-    lines = _summary_lines({"agreement": {"headline": head, "tables": _tables(result=cols)}})
-    assert "  min by column   estimate 14.6, std_error 2.3" in lines
-    # several tables: each column is named with its table
-    two = _tables(coef=[_col("estimate", 14.6)], vcov=[_col("std_error", 2.3)])
-    lines = _summary_lines({"agreement": {"headline": head, "tables": two}})
-    assert "  min by column   coef.estimate 14.6, vcov.std_error 2.3" in lines
-    # basis "all" (no estimate or std_error): every numeric column, derived ones excepted
-    vals = _tables(result=[_col("x", 15.0), _col("y", 3.0), _col("n", None)])
-    head_all = {**head, "basis": "all", "column": "y", "digits": 3.0}
-    lines = _summary_lines({"agreement": {"headline": head_all, "tables": vals}})
-    assert "  min by column   x 15.0, y 3.0, n n/a" in lines
-    # a single column: the headline already says it
-    one = _tables(result=[_col("value", 3.0)])
-    lines = _summary_lines({"agreement": {"headline": head_all, "tables": one}})
-    assert not any("by column" in x for x in lines)
-
-
-def _aligned(name: str, keys: list[str], by_position: bool = False) -> dict:
-    return {"name": name, "keys": keys, "aligned_by_position": by_position}
-
-
-def test_summary_says_where_the_fewest_digits_are() -> None:
-    head = {"digits": 14.2, "column": "estimate", "table": "result", "key": ["x2"],
-            "basis": "primary", "cells": 6, "with_digits": 6}  # fmt: skip
-    agreement = {"headline": head, "tables": _tables(result=[_col("estimate", 14.2)])}
-
-    def line(alignment: dict | None, ag: dict = agreement) -> str:
-        size = {"agreement": ag, "alignment": alignment}
-        return next(x for x in _summary_lines(size) if x.startswith("  agreement "))
-
-    keyed = {"tables": [_aligned("result", ["term"])]}
-    assert line(keyed) == "  agreement       min 14.2 digits (estimate, term = x2)"
-    # two key columns, as for a matrix
-    cell = {**agreement, "headline": {**head, "column": "value", "key": ["x1", "x2"]}}
-    two_keys = {"tables": [_aligned("result", ["row", "col"])]}
-    assert line(two_keys, cell) == "  agreement       min 14.2 digits (value, row = x1, col = x2)"
-    # rows paired by position: the key is the row's position, counted from 0
-    at = {**agreement, "headline": {**head, "key": [0]}}
-    by_position = {"tables": [_aligned("result", [], by_position=True)]}
-    assert line(by_position, at) == "  agreement       min 14.2 digits (estimate, position 0)"
-    # no key names to show (a record without the alignment): the key's values alone
-    assert line(None) == "  agreement       min 14.2 digits (estimate, row x2)"
-    # several tables: the headline's table is named
-    tables = _tables(coef=[_col("estimate", 14.2)], vcov=[_col("value", 15.0)])
-    two = {"headline": {**head, "table": "coef"}, "tables": tables}
-    keyed_two = {"tables": [_aligned("coef", ["term"]), _aligned("vcov", ["row", "col"])]}
-    assert line(keyed_two, two) == (
-        "  agreement       min 14.2 digits (estimate in table coef, term = x2)"
-    )
-
-
-def test_summary_gives_the_largest_estimate_difference_in_standard_errors() -> None:
-    tables = _tables(coef=[_col("estimate", 14.2)], other=[_col("estimate", 15.0)])
-    tables[0]["se_scale_max_z"], tables[1]["se_scale_max_z"] = 3e-13, 1.54e-12
-    lines = _summary_lines({"agreement": {"headline": None, "tables": tables}})
-    assert "  estimates       max |A - B| / max(SE_A, SE_B) = 1.54e-12" in lines
-    # without estimates and standard errors on both sides there is nothing to show
-    lines = _summary_lines({"agreement": {"headline": None, "tables": _tables(result=[])}})
-    assert not any(x.startswith("  estimates ") for x in lines)
-
-
-def test_summary_shows_the_sides_warnings() -> None:
-    many = [f"w{i}" for i in range(4)]
-    sides = {"a": {"status": "ok", "warnings": []},
-             "b": {"status": "ok", "warnings": many, "warnings_capped": True}}  # fmt: skip
-    lines = _summary_lines({"sides": sides, "outcomes": ["warned"]})
-    assert "  warnings        B w0 (+3 more, and others not kept)" in lines
-    assert "  outcomes        warned (B)" in lines
-    # both sides, each on its own line; long texts are cut
-    glm = "glm.fit: algorithm did not converge"
-    sides = {"a": {"status": "ok", "warnings": ["x" * 300]},
-             "b": {"status": "ok", "warnings": [glm]}}  # fmt: skip
-    lines = _summary_lines({"sides": sides, "outcomes": ["warned"]})
-    i = lines.index("  outcomes        warned (A, B)")
-    (a,) = [x for x in lines if x.startswith("  warnings        A ")]
-    assert a.endswith("...") and len(a) <= 140
-    assert lines[lines.index(a) + 1] == " " * 18 + "B " + glm
-    assert i > lines.index(a)
-    # no warnings, no line
-    quiet = {"a": {"status": "ok", "warnings": []}, "b": {"status": "ok"}}
-    assert not any("warnings" in x for x in _summary_lines({"sides": quiet}))
+def test_cli_an_output_path_that_cannot_be_a_directory_is_a_usage_error(
+    valid: Path, tmp_path: Path, capsys
+) -> None:
+    taken = tmp_path / "file"
+    taken.write_text("mine", encoding="utf-8")
+    generated = ["data", "cross_section/v1", "--size", "1000", "--seed", "1"]
+    for args in (["run", str(valid)], generated):
+        assert cli.main([*args, "--out", str(taken)]) == 2
+        err = capsys.readouterr().err
+        assert "cannot use" in err and "Traceback" not in err
+    assert taken.read_text(encoding="utf-8") == "mine"

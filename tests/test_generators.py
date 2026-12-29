@@ -21,7 +21,7 @@ def test_defaults_shapes():
     g = generate("cross_section/v1", {}, 1000, 1)
     assert g.frame.nrows == 1000
     assert [c.name for c in g.frame.columns] == ["y", "x1", "x2"]
-    assert g.frame.name == "data" and g.truth.name == "truth"
+    assert g.frame.name == "data"
     p = generate("panel/v1", {}, 1000, 1)
     assert p.frame.nrows == 1000
     assert p.frame.column("unit").type == "category"
@@ -141,15 +141,6 @@ def test_recipe_errors():
         generate("cross_section/v1", [1, 2], 100, 1)
 
 
-def test_truth_table():
-    g = generate("cross_section/v1", {}, 100, 1)
-    t = g.truth
-    assert [c.name for c in t.columns] == ["term", "value"]
-    assert t.column("term").type == "string"
-    assert t.column("term").labels == ("intercept", "x1", "x2")
-    assert list(t.column("value").values) == [0.5, 1.0, -0.5]
-
-
 def test_other_models_and_features():
     rec = {
         "covariates": {
@@ -169,7 +160,6 @@ def test_other_models_and_features():
     assert g.frame.column("x3").type == "category"
     assert g.frame.column("y").mask is not None
     assert (vals(g, "y") >= 0).all()
-    assert list(g.truth.column("term").labels) == ["intercept", "x1", "x3:b"]
     lin = generate(
         "panel/v1",
         {
@@ -226,9 +216,8 @@ def test_partial_outcome_keeps_defaults():
     d = defaults("cross_section/v1")["outcome"]
     assert g.params["outcome"]["coef"] == d["coef"]
     assert g.params["outcome"]["intercept"] == d["intercept"]
-    assert g.truth.column("term").labels == ("intercept", "x1", "x2")
     g2 = generate("cross_section/v1", {"outcome": {"intercept": None}}, 200, 1)
-    assert g2.truth.column("term").labels == ("x1", "x2")
+    assert "intercept" not in g2.params["outcome"]
 
 
 def test_corr_is_close_to_rho():

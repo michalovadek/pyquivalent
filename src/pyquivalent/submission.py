@@ -13,7 +13,7 @@ from typing import Any, Literal, cast
 
 from . import infer
 from .config import SIZE_LADDER
-from .data import DATASETS, DataSpec
+from .data import DataSpec
 from .generators import recipe
 from .publish import public_submission
 
@@ -24,10 +24,10 @@ _SIDE_KEYS = (
     "environment", "stochastic", "seed", "inferred", "subject",
 )  # fmt: skip
 _TOP_KEYS = ("title", "description", "os", "variation_of", "a", "b", "data", "compare")
-_DATA_SOURCES = ("generator", "dataset", "csv")
+_DATA_SOURCES = ("generator", "csv")
 _DATA_KEYS = (*_DATA_SOURCES, "params", "seed", "sizes")
 _COMPARE_KEYS = ("preset", "keys", "column_map", "order_matters")
-_SHA = re.compile(r"[0-9a-f]{40}")
+SHA = re.compile(r"[0-9a-f]{40}")
 MAX_SEED = 2**31 - 1  # R's set.seed takes a 32-bit signed integer
 # "4.4" or "4.4.1", "3.12" or "3.12.4": rig and uv get it as an argument, so nothing else
 VERSION = re.compile(r"\d+\.\d+(?:\.\d+)?", re.ASCII)
@@ -36,6 +36,15 @@ CODELOAD = re.compile(
     r"https?://codeload\.github\.com/([\w.-]+)/([\w.-]+)/(?:legacy\.)?(?:tar\.gz|zip)/"
     r"([0-9a-f]{40})(?![0-9a-f])"
 )
+# What names one version: in Python name==version (no "*") or a git URL of one GitHub commit
+_PY_EQ = re.compile(
+    r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*==\s*([^\s;,*=]+)(?=[\s;,]|$)"
+)
+_PY_GITHUB = re.compile(r"github\.com[/:]([\w.-]+)/([\w.-]+?)(?:\.git)?@([0-9a-f]{40})\b")
+_PAK_NAME = re.compile(r"^([A-Za-z0-9.]+)=")  # pak's "name=ref" form
+_PAK_VERSION = re.compile(r"\d[\w.\-]*")
+_PAK_GITHUB = re.compile(r"([\w.-]+)/([\w.-]+)(?:/.*)?")  # owner/repo[/subdir]
+_GITHUB_URL = re.compile(r"https?://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?")
 
 
 @dataclass(frozen=True)
@@ -47,7 +56,7 @@ class Side:
     threads: int | None = None  # None = all cores
     frame: Literal["pandas", "polars"] | None = None  # Python only; default "pandas"
     python: str | None = None  # e.g. "3.13"
-    r: str | None = None  # e.g. "4.4" or "4.4.1"; run through rig when it has that version
+    r: str | None = None  # e.g. "4.4" or "4.4.1": the default R if it matches, else rig's
     environment: str | None = None  # None = managed; "current" or a path = unmanaged
     stochastic: bool = False
     seed: int = 12345
@@ -90,6 +99,8 @@ def _pkg_name(ref: str, language: str) -> str:
     """Bare, comparable package name of a requested ref."""
     ref = ref.strip()
     if language == "r":
+        if m := _PAK_NAME.match(ref):
+            return m.group(1)
         ref = ref.split("::", 1)[-1]
         ref = re.split(r"[@#(\s]", ref, maxsplit=1)[0]
         return ref.rsplit("/", 1)[-1]
@@ -102,18 +113,34 @@ def _norm(name: str, language: str) -> str:
     return name if language == "r" else re.sub(r"[-_.]+", "-", name).lower()
 
 
-def ref_pinned(ref: str, language: str) -> bool:
-    """True if a requested ref names one exact version (or a commit)."""
+def exact_version(ref: str, language: str) -> tuple[str, str, str] | None:
+    """The one release or commit a requested ref names, where its date can be looked up
+    (``envs.asof``): ``("pypi" or "cran", name, version)`` or ``("github", "owner/repo",
+    commit or tag)``. None for a range, a wildcard, a branch or any other source."""
     ref = ref.strip()
-    if CODELOAD.search(ref):  # a GitHub tarball of one commit
-        return True
-    if language == "r":
-        m = re.search(r"@(\S+)$", ref)
-        return bool(m and (re.fullmatch(r"\d[\w.\-]*", m.group(1)) or _SHA.fullmatch(m.group(1))))
-    if "==" in ref:
-        return True
-    m = re.search(r"@\s*(\S+)$", ref)
-    return bool(m and re.search(r"(?<![0-9a-f])[0-9a-f]{40}$", m.group(1)))
+    if language == "python":
+        if m := _PY_EQ.match(ref):
+            return "pypi", m.group(1), m.group(2)
+        if m := _PY_GITHUB.search(ref) or CODELOAD.search(ref):
+            return "github", f"{m.group(1)}/{m.group(2)}", m.group(3)
+        return None
+    kind, _, rest = _PAK_NAME.sub("", ref).rpartition("::")
+    body, _, at = rest.rpartition("@")
+    kind = kind.lower()
+    commit = SHA.fullmatch(at)
+    if not commit and not _PAK_VERSION.fullmatch(at):
+        return None
+    m = _GITHUB_URL.fullmatch(body) if kind == "git" else _PAK_GITHUB.fullmatch(body)
+    if m and kind in ("", "github", "git"):
+        return "github", f"{m.group(1)}/{m.group(2)}", at
+    if body and "/" not in body and not commit and kind in ("", "cran", "standard"):
+        return "cran", body, at
+    return None
+
+
+def ref_pinned(ref: str, language: str) -> bool:
+    """True if a requested ref names one exact version or commit (:func:`exact_version`)."""
+    return exact_version(ref, language) is not None
 
 
 def side_is_pinned(s: Side) -> bool:
@@ -219,16 +246,18 @@ def _parse_side(raw: Any, name: str, problems: list[str]) -> Side | None:
     for key in ("python", "r", "environment"):
         if key in raw and raw[key] is not None and not isinstance(raw[key], str):
             problems.append(f"{path}.{key} must be text")
-    r_version = raw.get("r")
-    if lang == "python" and r_version is not None:
-        problems.append(f"{path}.r applies to R sides only; remove it from a Python side")
-    elif isinstance(r_version, str) and not VERSION.fullmatch(r_version):
-        problems.append(f"{path}.r must be an R version number such as 4.4 or 4.4.1")
-    elif r_version is not None and raw.get("environment") is not None:
-        problems.append(f"{path}.r can't be combined with environment: an existing R runs as it is")
-    py_version = raw.get("python")
-    if isinstance(py_version, str) and not VERSION.fullmatch(py_version):
-        problems.append(f"{path}.python must be a Python version number such as 3.12 or 3.12.4")
+    for key, tool, example in (("r", "R", "4.4 or 4.4.1"), ("python", "Python", "3.12 or 3.12.4")):
+        version = raw.get(key)
+        if version is None:
+            continue
+        if lang in ("r", "python") and lang != key:
+            problems.append(f"{path}.{key} applies to {tool} sides only; remove it from this side")
+        elif isinstance(version, str) and not VERSION.fullmatch(version):
+            problems.append(f"{path}.{key} must be a version number of {tool} such as {example}")
+        elif raw.get("environment") is not None:
+            problems.append(
+                f"{path}.{key} can't be combined with environment: an existing {tool} runs as it is"
+            )
     stochastic = raw.get("stochastic", False)
     if not isinstance(stochastic, bool):
         problems.append(f"{path}.stochastic must be true or false")
@@ -282,7 +311,7 @@ def _parse_data(raw: Any, problems: list[str]) -> DataSpec | None:
     present = [k for k in _DATA_SOURCES if k in raw]
     if len(present) != 1:
         problems.append(
-            "[data] must set exactly one of generator, dataset or csv; "
+            "[data] must set exactly one of generator or csv; "
             + (f"found {', '.join(present)}" if present else "found none")
         )
     seed = raw.get("seed", 1)
@@ -318,8 +347,6 @@ def _parse_data(raw: Any, problems: list[str]) -> DataSpec | None:
             recipe.validate(value, params)
         except recipe.RecipeError as e:
             problems.append(f"[data] generator parameters: {e}")
-    elif kind == "dataset" and value not in DATASETS:
-        problems.append(f"[data].dataset {value!r} is unknown; available: {', '.join(DATASETS)}")
     if kind != "generator" and params:
         problems.append(f"[data.params] only applies to generators, not {kind}")
     if len(problems) > n0 or sizes is None:
@@ -329,7 +356,7 @@ def _parse_data(raw: Any, problems: list[str]) -> DataSpec | None:
         source=value,
         params=dict(params),
         seed=seed,
-        # For dataset and csv the sizes are kept as given; callers run once.
+        # For csv the sizes are kept as given; callers run once.
         sizes=tuple(sizes),
     )
 

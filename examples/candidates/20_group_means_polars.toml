@@ -1,6 +1,7 @@
 # The polars path: side B receives a polars DataFrame. polars' group_by returns groups in
-# no particular order, so rows are matched on the key. Expected: 14+ digits, with at most
-# the benign outcome order_differs.
+# no particular order, so rows are matched on the key. It may also add up a group in
+# another order each time, so B's repeated outputs can differ in the last digits.
+# Expected: 14+ digits.
 title = "Group means: R aggregate vs polars group_by"
 description = "Mean of y within each of 50 clusters, with a polars side."
 

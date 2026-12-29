@@ -20,7 +20,7 @@ from typing import Any
 import numpy as np
 
 from ..frame import Column, Frame
-from .cross_section import Layout, build, check_size, stream_for, truth_frame
+from .cross_section import Layout, build, check_size, stream_for
 from .recipe import PANEL, Generated, RecipeError, validate
 
 
@@ -81,4 +81,4 @@ def generate(params: Any, size: int, seed: int) -> Generated:
         values=remap[cols[i].values],
         labels=tuple(f"u{j + 1}" for j in range(present.size)),
     )
-    return Generated(Frame("data", tuple(cols)), truth_frame(rec), rec)
+    return Generated(Frame("data", tuple(cols)), rec)

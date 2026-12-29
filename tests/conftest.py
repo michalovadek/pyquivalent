@@ -42,7 +42,7 @@ def tmp_cache(monkeypatch, tmp_path) -> Path:
 @pytest.fixture(scope="session")
 def py_run(tmp_path_factory) -> tuple[Path, dict]:
     """One Python-vs-Python run (numpy lstsq against the normal equations), two process
-    pairs, size 1000; shared by the run, record and summary tests."""
+    pairs, size 1000; shared by the run, record and privacy tests."""
     from runs import FAST2, LIMITS, LSTSQ, SOLVE, load_record, py_side, submission
 
     from pyquivalent.run import run_submission

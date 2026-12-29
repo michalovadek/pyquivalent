@@ -3,3 +3,5 @@
 # Shell scripts and workflows run on Linux: LF in the working tree too.
 *.sh text eol=lf
 *.yml text eol=lf
+# The record holds a hash of a CSV file's bytes: the same on every system.
+examples/data/*.csv text eol=lf

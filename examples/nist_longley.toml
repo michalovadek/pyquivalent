@@ -1,28 +1,31 @@
-# Compares R lm with a plain numpy least-squares fit on the certified NIST
-# Longley dataset (a classic ill-conditioned regression).
-title = "NIST Longley: R lm vs numpy lstsq"
-description = "Coefficients of y on x1..x6 for the NIST Longley data."
+# Known values as a side: B returns the certified results of NIST's Longley regression, a
+# classic ill-conditioned problem, so the report says how far R's lm is from them. B's time
+# means nothing. Data and values: https://www.itl.nist.gov/div898/strd/lls/data/Longley.shtml
+title = "NIST Longley: R lm vs the certified values"
+description = "Coefficients and standard errors of y on x1..x6."
 
 [a]
 language = "r"
 code = '''
-function(data) coef(lm(y ~ x1 + x2 + x3 + x4 + x5 + x6, data))
+extract <- function(fit) {
+  ct <- summary(fit)$coefficients
+  data.frame(term = rownames(ct), estimate = ct[, 1], std_error = ct[, 2], row.names = NULL)
+}
+function(data) lm(y ~ x1 + x2 + x3 + x4 + x5 + x6, data)
 '''
 
 [b]
-language = "python"
-packages = ["numpy", "pandas"]
+language = "r"
 code = '''
-import numpy as np
-import pandas as pd
-def run(data):
-    names = ["x1", "x2", "x3", "x4", "x5", "x6"]
-    X = np.column_stack([np.ones(len(data))] + [np.asarray(data[n], dtype=float) for n in names])
-    beta = np.linalg.lstsq(X, np.asarray(data["y"], dtype=float), rcond=None)[0]
-    return pd.Series(beta, index=["(Intercept)"] + names)
+certified <- data.frame(
+  term = c("(Intercept)", paste0("x", 1:6)),
+  estimate = c(-3482258.63459582, 15.0618722713733, -0.0358191792925910, -2.02022980381683,
+               -1.03322686717359, -0.0511041056535807, 1829.15146461355),
+  std_error = c(890420.383607373, 84.9149257747669, 0.0334910077722432, 0.488399681651699,
+                0.214274163161675, 0.226073200069370, 455.478499142212)
+)
+function(data) certified
 '''
 
 [data]
-dataset = "nist/longley"
-
-[data.params]
+csv = "data/nist_longley.csv"

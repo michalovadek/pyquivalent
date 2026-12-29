@@ -6,9 +6,9 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
-import numpy as np
 import pytest
 from runs import (
     FAST,
@@ -25,12 +25,10 @@ from runs import (
 
 import pyquivalent.execute as execute_mod
 import pyquivalent.run as run_mod
-from pyquivalent.comparison import _certified
 from pyquivalent.config import Limits, cache_dir
 from pyquivalent.data import DataTooLarge
 from pyquivalent.envs import InfraError, InstallError
 from pyquivalent.execute import _classify, _data_error, rng_seed
-from pyquivalent.frame import Frame
 from pyquivalent.generators import RecipeError
 from pyquivalent.raw import Scrubber, tail_of
 from pyquivalent.run import run_submission
@@ -52,8 +50,8 @@ def test_python_vs_python_end_to_end(py_run) -> None:
     assert s["input_check"]["differences"] == []
     head = s["agreement"]["headline"]
     assert head["column"] == "estimate" and head["digits"] >= 10
-    assert s["speed"] is not None and s["speed"]["ratio"] > 0
-    assert s["speed"]["pairs"] == 2 and s["speed"]["protocol"]["ci_basis"] == "pairs"
+    assert s["speed"] is not None and len(s["speed"]["a"]["per_call_ns"]) >= 6
+    assert s["speed"]["pairs"] == 2
     # batch copies are bounded by the data's size (3 float64 columns of 1000 rows)
     cap = (512 * 2**20) // (3 * 8 * 1000)
     assert s["speed"]["protocol"]["batch_k_cap"] == {"a": cap, "b": cap}
@@ -66,7 +64,7 @@ def test_python_vs_python_end_to_end(py_run) -> None:
         assert x["modified_input"] is False
         assert x["self_agreement"] == {
             "varied": False, "min_digits": 16.0, "variants": 0, "processes": 2,
-            "not_comparable": 0,
+            "mismatches": 0, "not_comparable": 0,
         }  # fmt: skip
         assert s["extracts"][side]["result"]["columns"] == ["term", "estimate"]
         env = rec["envs"][side]
@@ -124,9 +122,8 @@ def test_extract_and_warnings_reach_the_record_and_summary(tmp_path: Path) -> No
     assert text.startswith("UserWarning: fit from <out>") and str(tmp_path) not in text
     assert a["warnings_capped"] is False and b["warnings"] == []
     summary = format_summary(rec)
-    assert any(line.lstrip().startswith("extract") for line in summary.splitlines())
-    assert "extract_outweighs_call (B)" in summary and "x a call" in summary
-    assert "warned (A)" in summary and "A UserWarning: fit from <out>" in summary
+    assert "B's extract took longer than its call" in summary
+    assert "A warned: UserWarning: fit from <out>" in summary
 
 
 def test_a_failing_side_leaves_the_other_to_run_alone(tmp_path: Path, monkeypatch) -> None:
@@ -191,6 +188,20 @@ def test_side_total_stops_later_sizes(tmp_path: Path) -> None:
     assert "its time limit was used up" in format_summary(rec)
 
 
+def _rename(old: Path, new: Path) -> None:
+    """Windows refuses this while a virus scanner still reads the files; a process that pyquivalent
+    left behind would hold them for good."""
+    deadline = time.monotonic() + 20
+    while True:
+        try:
+            old.rename(new)
+            return
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.2)
+
+
 def test_stage_split(tmp_path: Path) -> None:
     sub = submission(py_side(LSTSQ), py_side(SOLVE.format(limit=10**9)))
     split = tmp_path / "split"
@@ -205,11 +216,11 @@ def test_stage_split(tmp_path: Path) -> None:
     # the time of the comparison)
     moved = tmp_path / "elsewhere" / "copy"
     shutil.copytree(raw, moved / "raw")
-    raw.rename(split / "raw-away")  # the copy must not lean on the original
+    _rename(raw, split / "raw-away")  # the copy must not lean on the original
     rec_moved = load_record(run_submission(sub, moved, stages=("compare",)))
     assert rec_moved["run"].pop("compared_at") >= rec_split["run"].pop("compared_at")
     assert rec_moved == rec_split
-    (split / "raw-away").rename(raw)
+    _rename(split / "raw-away", raw)
     # the stage files hold paths relative to the output directory (job files for the
     # harness, under work/, are not stage files)
     for path in [*raw.glob("*.json"), *raw.glob("s*/execute.json")]:
@@ -414,69 +425,24 @@ def test_integrity_must_be_a_known_level(tmp_path: Path) -> None:
     assert not (tmp_path / "out").exists()
 
 
-def test_certified_paths() -> None:
-    cert = Frame.from_dict(
-        "certified",
-        {"term": ["intercept", "x1"], "value": np.array([1.0, 2.0]),
-         "std_error": np.array([0.1, 0.2])},
-    )  # fmt: skip
-    # a named vector or Series: value against value
-    series = {
-        "result": Frame.from_dict(
-            "result", {"index": ["(Intercept)", "x1"], "value": np.array([1.0, 2.0 + 2e-9])}
-        )
-    }
-    got = _certified(series, cert, None, {})
-    assert got["headline"]["column"] == "value" and 8.5 < got["headline"]["digits"] < 9.5
-    assert "primary_column_missing" in got["outcomes"]
-    # the side's own column map applies too: its "coef" is the estimate, compared with
-    # the certified value, and its "se" with the certified std_error
-    table = {
-        "result": Frame.from_dict(
-            "result",
-            {
-                "term": ["(Intercept)", "x1"],
-                "coef": np.array([1.0, 2.0 + 2e-9]),
-                "se": np.array([0.1, 0.2]),
-            },
-        )
-    }
-    got = _certified(table, cert, None, {"coef": "estimate"})
-    cols = {c["column"]: c for c in got["tables"][0]["columns"]}
-    assert set(cols) == {"estimate", "std_error"}
-    assert got["headline"]["column"] == "estimate"
-    assert cols["std_error"]["worst"] == 16.0 and got["outcomes"] == []
-    assert _certified(None, cert, None, {}) is None
-
-
-def test_certified_comparison_on_nist_longley(tmp_path: Path) -> None:
-    frame_side = SERIES_LSTSQ.replace(
-        'return pd.Series(beta, index=["(Intercept)"] + names)',
-        'return pd.DataFrame({"term": ["(Intercept)"] + names, "b_est": beta})',
-    )
-    assert "b_est" in frame_side
+def test_a_csv_file_against_known_values(tmp_path: Path) -> None:
+    known = """
+import pandas as pd
+TERMS = ["(Intercept)", "x1", "x2", "x3", "x4", "x5", "x6"]
+VALUES = [-3482258.63459582, 15.0618722713733, -0.0358191792925910, -2.02022980381683,
+          -1.03322686717359, -0.0511041056535807, 1829.15146461355]
+def run(data):
+    return pd.Series(VALUES, index=TERMS)
+"""
+    data = Path(__file__).parents[1] / "examples" / "data" / "nist_longley.csv"
     sub = submission(
-        py_side(SERIES_LSTSQ),
-        py_side(frame_side),
-        data={"dataset": "nist/longley"},
-        compare={"column_map": {"a": {"value": "estimate"}, "b": {"b_est": "estimate"}}},
+        py_side(SERIES_LSTSQ), py_side(known), sizes=(1000, 10_000), data={"csv": str(data)}
     )
     rec = load_record(run_submission(sub, tmp_path / "out", limits=LIMITS, speed=FAST))
-    assert len(rec["sizes"]) == 1  # datasets ignore size: run once
-    s = rec["sizes"][0]
-    assert s["size"] == 16 and s["data"]["id"] == "nist/longley"
-    assert s["agreement"]["headline"]["column"] == "estimate"
-    assert s["agreement"]["headline"]["digits"] >= 12  # the same numbers on both sides
-    for side in "ab":
-        cert = s["certified"][side]
-        # each side's own map makes its column the estimate: the certified value is
-        # renamed to match, so the estimate path is used on both sides
-        assert cert["headline"]["column"] == "estimate"
-        assert cert["headline"]["digits"] >= 6  # lstsq on an ill-conditioned problem
-        cols = {c["column"]: c for c in cert["tables"][0]["columns"]}
-        assert set(cols) == {"estimate"}
-        assert cols["estimate"]["n"] == 7  # (Intercept) aligned with "intercept"
-    assert "certified" in format_summary(rec)
+    (s,) = rec["sizes"]  # a CSV file ignores the sizes and runs once, on all its rows
+    assert s["size"] == 16 and s["data"]["id"] == "nist_longley.csv"
+    assert s["agreement"]["values"]["compared"] == 7
+    assert s["agreement"]["headline"]["digits"] >= 6  # lstsq on an ill-conditioned problem
 
 
 def test_numba_cache_stochastic_side_and_variants(tmp_path: Path) -> None:
@@ -516,7 +482,7 @@ def run(data):
     # a seeded stochastic side repeats itself; B's output drifts from call to call
     assert s["sides"]["a"]["self_agreement"] == {
         "varied": False, "min_digits": None, "variants": 0, "processes": 1,
-        "not_comparable": 0,
+        "mismatches": 0, "not_comparable": 0,
     }  # fmt: skip
     sb = s["sides"]["b"]["self_agreement"]
     assert sb["varied"] is True and sb["variants"] == 3 and sb["processes"] == 1
@@ -550,10 +516,9 @@ def test_classify_worker_failures() -> None:
     assert (status, err["kind"], err["phase"]) == ("timeout", "timeout", "call")
     status, err = _classify(WorkerCrashed("worker exited (code 3)", "tail"), "load")
     assert (status, err["kind"], err["phase"]) == ("crashed", "crashed", "load")
-    # a worker that cannot even be created, e.g. a seed R cannot take
-    bad_seed = ValueError("seed must be an integer in [0, 2147483647]")
-    status, err = _classify(bad_seed, "load")
-    assert (status, err["kind"]) == ("load_error", "ValueError")
+    # a worker that cannot even be started
+    status, err = _classify(FileNotFoundError("no such interpreter"), "load")
+    assert (status, err["kind"]) == ("load_error", "FileNotFoundError")
 
 
 # ---------------------------------------------------------------- integrity
@@ -584,6 +549,9 @@ def test_execute_stage_refuses_another_sandbox(tmp_path: Path) -> None:
     units = SystemdSandbox(root=tmp_path / "srv")
     with pytest.raises(StageError, match=r"'none'.*'systemd'"):
         run_submission(sub, tmp_path / "out", stages=("execute",), sandbox=units)
+    (tmp_path / "out" / "raw" / "run.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(StageError, match=r"cannot be read \(KeyError\)"):
+        run_submission(sub, tmp_path / "out", stages=("execute",))
 
 
 def test_a_new_run_removes_the_old_raw_through_the_sandbox(tmp_path: Path) -> None:

@@ -22,8 +22,9 @@ A run has trigger ``"local"`` (the registry stamps its own). Its idempotency key
 **Integrity** follows from the sandbox (``derive_integrity``): with each side's processes
 started as systemd units of its own user (``SystemdSandbox``) it is ``isolated-users``,
 which cannot be claimed otherwise; without isolation it is ``local`` (the default) or
-``shared-user``. ``run.json`` records the sandbox, and a later stage run separately must
-use the same one.
+``shared-user``. ``run.json`` records the integrity and the sandbox at the install stage. A
+later stage run separately must be given the same submission, and ``execute`` the same
+sandbox; a different ``integrity`` does not change the recorded one.
 """
 
 from __future__ import annotations
@@ -60,8 +61,9 @@ ISOLATED = "isolated-users"
 
 
 class StageError(ValueError):
-    """A stage cannot go on in this output directory (its ``raw/`` holds no run, another
-    submission's run, or one installed for another integrity): a usage error."""
+    """A stage cannot go on in this output directory: its ``raw/`` holds no run, an
+    unreadable one, another submission's or, for ``execute``, one installed in another
+    sandbox. A usage error."""
 
 
 def derive_integrity(requested: str | None, sandbox: Sandbox) -> str:
@@ -129,7 +131,6 @@ def _install(out_dir: Path, sandbox: Sandbox) -> None:
             "status": "ok",
             "error": None,
             "log_tail": None,
-            "log": None,
             "threads": threads,
         }
         try:
@@ -157,11 +158,8 @@ def _install(out_dir: Path, sandbox: Sandbox) -> None:
             entry.update(
                 manifest=env.manifest,
                 as_of=env.as_of,
-                managed=env.managed,
                 launch=launch_json(env.launch),
             )
-        if log.is_file():
-            entry["log"] = log.relative_to(out_dir).as_posix()
         envs[name] = entry
     write_json(raw / "envs.json", envs)
 
@@ -205,8 +203,8 @@ def run_submission(
             raise StageError(f"{raw} holds no run; run the install stage first")
         try:
             installed = load_submission(raw)
-            recorded = read_json(raw / "run.json").get("sandbox", "none")
-        except (OSError, ValueError, AttributeError) as exc:  # SubmissionError too
+            recorded = read_json(raw / "run.json")["sandbox"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:  # SubmissionError too
             raise StageError(
                 f"{raw} cannot be read ({type(exc).__name__}); run the install stage again"
             ) from None

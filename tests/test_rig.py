@@ -107,7 +107,7 @@ def test_r_release_on_unreachable_is_an_infra_error(monkeypatch):
 
 
 def test_as_of_release_is_wanted_only_where_r_may_be_installed(r_versions, monkeypatch):
-    # Locally (no PYQ_RIG_ADD) a pinned side runs on the installed R, as before.
+    # Without PYQ_RIG_ADD a pinned side runs on the installed R.
     monkeypatch.delenv("PYQ_RIG_ADD", raising=False)
     assert rig.wanted_version(r_side(), date(2023, 7, 1)) is None
     assert r_versions == []
@@ -452,7 +452,7 @@ def test_side_env_sets_rhome_only_when_needed(monkeypatch, tmp_path):
         assert "RHOME" not in r_env._isolated_env(r_env._R(**base, rhome=None), tmp_path, threads)
 
 
-# ---------------------------------------------------------------- review fixes
+# ---------------------------------------------------------------- what rig prints, and failed adds
 
 
 def _fake_exe(tmp_path, body: str) -> tuple[Path, str]:
@@ -560,7 +560,7 @@ def test_parse_list_reads_windows_backslash_paths():
     ]
 
 
-# ---------------------------------------------------------------- re-review fixes
+# ---------------------------------------------------------------- apt noise, a broken R, macOS
 
 
 def test_add_ignores_apt_warnings_when_classifying(monkeypatch, tmp_path):

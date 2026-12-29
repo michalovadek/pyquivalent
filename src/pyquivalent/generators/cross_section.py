@@ -23,7 +23,7 @@ from ..frame import Column, Frame
 from .recipe import CROSS_SECTION, Generated, RecipeError, validate
 from .rng import Stream, quantize
 
-_ERF = np.frompyfunc(math.erfc, 1, 1)
+_ERFC = np.frompyfunc(math.erfc, 1, 1)
 
 
 @dataclass
@@ -173,7 +173,7 @@ def _outcome(rec, eta, e, seed) -> Column:
         if model == "logit":
             p = quantize(1.0 / (1.0 + np.exp(-np.clip(eta, -35.0, 35.0))))
         else:
-            p = quantize(0.5 * _ERF(-eta / math.sqrt(2.0)).astype(np.float64))
+            p = quantize(0.5 * _ERFC(-eta / math.sqrt(2.0)).astype(np.float64))
     return Column("y", "int32", st.bernoulli(p).astype(np.int32))
 
 
@@ -194,7 +194,7 @@ def build(
         st = stream_for(seed, "iv")
         zs = [quantize(st.normal(n)) for _ in range(iv["instruments"])]
         v = st.normal(n)
-        total = sum(zs[1:], zs[0])  # left to right, as before: the data stays identical
+        total = sum(zs[1:], zs[0])  # left to right: another order rounds differently
         cov[iv["endog"]] = _float(iv["endog"], iv["strength"] * total + iv["endogeneity"] * e + v)
         zcols = [_float(f"z{i + 1}", z, exact=True) for i, z in enumerate(zs)]
     eta = _linear_predictor(rec, cov, layout, seed)
@@ -231,21 +231,6 @@ def build(
     return cols
 
 
-def truth_frame(rec: dict[str, Any]) -> Frame:
-    """The true coefficients of the recipe: term and value."""
-    oc, rows = rec["outcome"], []
-    if "intercept" in oc:
-        rows.append(("intercept", oc["intercept"]))
-    for name, c in oc["coef"].items():
-        if isinstance(c, dict):
-            rows.extend((f"{name}:{lab}", v) for lab, v in c.items())
-        else:
-            rows.append((name, c))  # for iv this is the structural coefficient
-    return Frame.from_dict(
-        "truth", {"term": [t for t, _ in rows], "value": np.array([v for _, v in rows], float)}
-    )
-
-
 def check_size(size: Any, seed: Any) -> None:
     if isinstance(size, bool) or not isinstance(size, int) or size < 1:
         raise RecipeError(f"size must be a positive whole number, got {size!r}")
@@ -262,4 +247,4 @@ def generate(params: Any, size: int, seed: int) -> Generated:
         codes = stream_for(seed, "clusters").categorical(size, np.ones(g))
         labels = tuple(f"c{i + 1}" for i in range(g))
         layout.cats["cluster"] = Column("cluster", "category", codes, labels=labels)
-    return Generated(Frame("data", tuple(build(rec, layout, seed))), truth_frame(rec), rec)
+    return Generated(Frame("data", tuple(build(rec, layout, seed))), rec)

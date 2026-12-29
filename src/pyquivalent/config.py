@@ -10,7 +10,7 @@ SIZE_LADDER: tuple[int, ...] = (1_000, 10_000, 100_000, 1_000_000)
 # Digits-of-agreement constants.
 TAU = 1e-8
 DIGITS_CAP = 16.0
-P_VALUE_CLIP = (1e-15, 1.0)
+P_VALUE_FLOOR = 1e-15  # smaller p-values count as this one
 
 
 # Thread-count variables set for every side.
@@ -18,14 +18,6 @@ THREAD_VARS = (
     "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS",
     "VECLIB_MAXIMUM_THREADS", "NUMBA_NUM_THREADS", "POLARS_MAX_THREADS", "RAYON_NUM_THREADS",
     "R_DATATABLE_NUM_THREADS",
-)  # fmt: skip
-
-# What a side's process needs from its launch environment. A sandbox that starts it as
-# another user passes these (and only these) on: never the runner's other variables, which
-# can hold secrets.
-SIDE_ENV_VARS = (
-    *THREAD_VARS, "PYTHONUTF8", "VIRTUAL_ENV", "PATH", "R_LIBS_USER", "R_LIBS_SITE",
-    "R_PROFILE_USER", "R_ENVIRON_USER", "NUMBA_CACHE_DIR", "LANG", "LC_ALL", "TZ",
 )  # fmt: skip
 
 # A timed batch holds k fresh copies of the data at once, so k is capped at
@@ -39,13 +31,10 @@ class SpeedSettings:
     warmups: int = 3
     min_rounds: int = 5
     max_rounds: int | None = None  # stop a pair here even before the target (--quick: 3)
-    target_halfwidth: float = 0.02  # log scale
+    target_halfwidth: float = 0.02  # t half-width of the log ratios that stops a pair
     pause_s: float = 0.25
     min_sample_ns: int = 10_000_000
     resolution_factor: int = 100
-    # Between-process variation (log scale) assumed when only one pair has rounds: added in
-    # quadrature to that interval, which cannot see process-to-process differences itself.
-    process_allowance: float = 0.03
 
 
 @dataclass(frozen=True)
@@ -72,7 +61,7 @@ def cache_dir() -> Path:
     """
     override = os.environ.get("PYQ_CACHE")
     if override:
-        return Path(override)
+        return Path(override).absolute()  # the sides run in other directories
     if sys.platform == "win32":
         return Path.home() / ".local" / "share" / "pyquivalent" / "cache"
     if sys.platform == "darwin":

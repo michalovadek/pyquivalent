@@ -2,10 +2,11 @@
 
 A managed R side wants a version when it names one (``r = "4.4"``) or, where pyquivalent
 may install R versions (``PYQ_RIG_ADD=1``, as on CI), when it is pinned: then it wants the
-R release current at its as-of date. The wanted version runs if rig has it installed; with
-``PYQ_RIG_ADD=1`` a missing version is installed with ``rig add`` first (except on macOS,
-where rig keeps one R per minor version). Otherwise the default R runs, and the side's
-manifest records that the wanted version did not.
+R release current at its as-of date. The default R runs if it is the wanted version, else
+the R of that version that rig has installed; with ``PYQ_RIG_ADD=1`` a missing version is
+installed with ``rig add`` first (except on macOS, where rig keeps one R per minor version).
+If neither has it, the default R runs, and the side's manifest records that the wanted
+version did not.
 
 ``rig add`` leaves the default R, pak and the repository settings alone (the engine
 bootstraps its own pak and names its repositories). It does append a block to R's system
@@ -38,8 +39,7 @@ _PRERELEASES = ("devel", "next")
 _ARCHES = {"x86_64": "x86_64", "amd64": "x86_64", "arm64": "arm64", "aarch64": "arm64"}
 # What `apt-get update` says about a source it can't reach (rig shows its tools' output
 # after "> "): "W:" warnings, and "Err:"/"Ign:" lines with their indented details. It
-# carries on, so these say nothing about why `rig add` failed. (Not yet checked against a
-# captured rig transcript.)
+# carries on, so these say nothing about why `rig add` failed.
 _APT_NOISE = re.compile(
     r"^(?:> ?)?(?:W: |(?:Err|Ign):\d+ ).*\n?(?:^(?:> ?)?[ \t]+.*\n?)*", re.MULTILINE
 )

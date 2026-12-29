@@ -11,25 +11,35 @@ Before names are mapped, the statistics preset reshapes two matrix forms into th
 whose values are exactly the other, numeric, columns' names, such as ``cov_params()``) is
 melted. Both are recorded as mappings (kinds ``column`` and ``melt``).
 
-The statistics preset's ``term`` synonyms also pull data-derived label columns
-named ``name``, ``variable`` and the like into the term rules. The rules act on both sides
-alike, so this is low risk.
+The statistics preset's ``term`` synonyms apply to text columns only: "coefficient" names
+the terms when it holds text and is the estimate when it holds numbers. They also pull
+data-derived label columns named ``name``, ``variable`` and the like into the term rules. The
+rules act on both sides alike, so this is low risk.
+
+A vector's values and names have no column names of their own. They take those of the other
+side's only numeric and only label column (``_name_vector``), recorded as mappings.
 
 Rows are aligned by position only when no keys exist and at most one side has label columns
 (string, category or bool, not all missing): bare arrays, or a named vector against a bare
 vector. Position alignment is always an outcome.
 
+Every column but the keys holds output values. Without keys, so do all but the columns that
+name the rows (``row_labels``): row names, an index or a vector's names, as the harnesses
+call them, and a matrix's positions. ``value`` is the harnesses' name for a vector's values
+and never a key by itself, so a vector of text is compared like any other.
+
 Outcomes, per table, in the order they can arise:
 
-- ``ambiguous_columns``: two columns on one side map to the same name; neither is compared.
-- ``primary_column_missing``: ``estimate`` or ``std_error`` exists on one side only.
+- ``ambiguous_columns``: two columns on one side map to the same name; neither is compared,
+  nor is the other side's column of that name. ``ambiguous`` lists all of them.
+- ``different_columns``: some columns exist on one side only.
 - ``empty_output`` / ``empty_output_a`` / ``empty_output_b``: zero rows.
 - ``key_ambiguous``: a key (declared, or a label column on both sides) is among the
   ambiguous columns; nothing is compared.
 - ``key_missing``: declared keys are set, and the table has none of them, or one only on
   one side; nothing is compared.
-- ``column_types_differ``: a column's types differ in kind (numeric against non-numeric, or
-  label columns of different families); it is neither a key nor compared.
+- ``column_types_differ``: a column's types differ in kind (numbers against anything else,
+  or dates against datetimes); it is neither a key nor compared.
 - ``no_common_keys``: no keys, but both sides have label columns; nothing is compared.
 - ``cannot_align``: no keys and different row counts; nothing is compared.
 - ``aligned_by_position``: rows were paired by position.
@@ -42,8 +52,11 @@ Outcomes, per table, in the order they can arise:
 - ``no_rows_matched``: keyed alignment matched no row; nothing is compared.
 - ``order_differs``: ``order_matters`` is set and matched rows come in a different order.
 
-Report-wide: ``table_missing`` when a table exists on one side only, and
-``declared_key_unused`` when a declared key is in no table on either side.
+Report-wide:
+
+- ``table_missing``: a table exists on one side only.
+- ``declared_key_unused``: a declared key is in no table on either side.
+
 `AlignmentReport.outcomes` also repeats every table outcome once, so it is a complete summary.
 """
 
@@ -53,7 +66,7 @@ import math
 import re
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from itertools import pairwise
@@ -62,31 +75,26 @@ from typing import Any, Literal
 import numpy as np
 
 from .frame import Column, Frame
+from .names import (
+    NUMBER_TYPES,
+    TEXT_TYPES,
+    TermContext,
+    column_names,
+    mapped_label,
+    normalize_name,
+    term_labels,
+)
 from .submission import CompareSpec
 
-PRIMARY_COLUMNS = ("estimate", "std_error")
+ESTIMATE_COLUMNS = ("estimate", "std_error")
 DERIVED_COLUMNS = ("p_value",)
-
-# The statistics preset: target name -> source names, as written by the packages.
-# Sources are matched after normalisation. "term" also covers the key columns
-# the harnesses produce: a named vector's `name`, a Series index, R row names.
-SYNONYMS: dict[str, tuple[str, ...]] = {
-    "estimate": ("Estimate", "coef"),
-    "std_error": ("Std. Error", "se", "std_err"),
-    "statistic": ("t value", "z value", "statistic"),
-    "p_value": ("Pr(>|t|)", "Pr(>|z|)", "P>|t|", "P>|z|", "pvalue"),
-    "conf_low": ("2.5 %", "conf.low", "[0.025"),
-    "conf_high": ("97.5 %", "conf.high", "0.975]"),
-    "term": ("Coefficient", "variable", "names", "name", "index", "rownames"),
-}
 
 KEY_RTOL = 1e-9  # declared float keys match within this relative tolerance
 MAX_EXAMPLES = 5
 
-_NUMERIC = frozenset({"float64", "int32", "bool"})
-_TEXT = frozenset({"string", "category"})
+_NUMERIC, _TEXT = NUMBER_TYPES, TEXT_TYPES
 _AUTO_KEY = frozenset({"string", "category", "bool"})
-_TERM_KEYS = frozenset({"term", "row", "col"})  # row/col only when text
+_ROW_NAME = re.compile(r"term|row|col|names?|rownames|index(_\d+)?")
 
 SideName = Literal["a", "b"]
 MappingKind = Literal["column", "term", "table", "melt"]
@@ -123,37 +131,23 @@ class AlignedTable:
     # numeric columns are float64 in `a`/`b`; exact ones are string columns sharing labels
     value_kinds: dict[str, Literal["numeric", "exact"]] = field(default_factory=dict)
     type_mismatch: dict[str, tuple[str, str]] = field(default_factory=dict)  # name -> (a, b)
+    row_labels: list[str] = field(default_factory=list)  # see the module docstring
+    rows: dict[str, int] = field(default_factory=dict)  # side -> its rows
+    values: dict[str, int] = field(default_factory=dict)  # side -> its output values
+    shared: int = 0  # how many columns of output values both sides have
 
 
 @dataclass
 class AlignmentReport:
     tables: list[AlignedTable]
-    only_a_tables: list[str]
-    only_b_tables: list[str]
+    only_a_tables: dict[str, int]  # name -> its output values
+    only_b_tables: dict[str, int]
     mappings: list[Mapping_]
     outcomes: list[str]
 
 
 # --------------------------------------------------------------------------
-# Column names
-
-
-def normalize_name(name: str) -> str:
-    """strip -> lower -> "." to "_" -> runs of other characters to "_" -> strip "_".
-
-    Letters outside ASCII are kept rather than collapsed, so "β" and "γ" stay distinct;
-    a name that normalises to nothing keeps its stripped original."""
-    s = name.strip().lower().replace(".", "_")
-    s = re.sub(r"[\W_]+", "_", s).strip("_")
-    return s or name.strip()
-
-
-_SYNONYM_OF = {normalize_name(src): tgt for tgt, srcs in SYNONYMS.items() for src in srcs}
-
-
-def _key_name(name: str, spec: CompareSpec) -> str:
-    norm = normalize_name(name)
-    return _SYNONYM_OF.get(norm, norm) if spec.preset == "statistics" else norm
+# One side's columns
 
 
 def _is_label(col: Column) -> bool:
@@ -167,7 +161,7 @@ def _is_label(col: Column) -> bool:
 class _Side:
     columns: dict[str, Column]  # final name -> column, unambiguous only
     names: set[str]  # every final name, ambiguous ones included
-    ambiguous: list[str]  # original names of colliding columns
+    ambiguous: dict[str, str]  # colliding columns: original name -> final name
     ambiguous_names: set[str]  # final names those columns collide on
     label_names: set[str]  # final names with a label column (ambiguous ones included)
     nrows: int
@@ -217,137 +211,42 @@ def _reshape(frame: Frame, side: SideName, spec: CompareSpec, record: _Record) -
     )
 
 
-def _prepare(frame: Frame, side: SideName, spec: CompareSpec, record: _Record) -> _Side:
-    return _map_columns(_reshape(frame, side, spec, record), side, spec, record)
+def _prepare(
+    fa: Frame | None, fb: Frame | None, spec: CompareSpec, record: _Record
+) -> tuple[_Side, _Side]:
+    """Both sides of a table with their columns' final names (``names.column_names``). A side
+    without the table is an empty one."""
+    frames = [
+        Frame("", ()) if f is None else _reshape(f, s, spec, record)
+        for s, f in (("a", fa), ("b", fb))
+    ]
+    names = column_names(
+        frames[0].columns,
+        frames[1].columns,
+        maps=(spec.column_map.get("a", {}), spec.column_map.get("b", {})),
+        keys=spec.keys or (),
+        preset=spec.preset == "statistics",
+    )
+    sa, sb = (_side(f, n, s, record) for f, n, s in zip(frames, names, ("a", "b"), strict=True))
+    return sa, sb
 
 
-def _map_columns(frame: Frame, side: SideName, spec: CompareSpec, record: _Record) -> _Side:
-    cmap = spec.column_map.get(side, {})
-    cmap_norm = {normalize_name(k): v for k, v in cmap.items()}
+def _side(frame: Frame, names: Sequence[str | None], side: SideName, record: _Record) -> _Side:
     finals: list[tuple[Column, str]] = []
-    for col in frame.columns:
-        norm = normalize_name(col.name)
-        if col.name in cmap:
-            target = normalize_name(cmap[col.name])
-        elif norm in cmap_norm:
-            target = normalize_name(cmap_norm[norm])
-        elif spec.preset == "statistics":
-            target = _SYNONYM_OF.get(norm, norm)
-        else:
-            target = norm
-        if target != col.name:
-            record(side, "column", col.name, target)
-        finals.append((col, target))
-    counts = Counter(t for _, t in finals)
+    for col, name in zip(frame.columns, names, strict=True):
+        if name != col.name:
+            record(side, "column", col.name, name or "(repeats another column)")
+        if name is not None:
+            finals.append((col, name))
+    counts = Counter(n for _, n in finals)
     return _Side(
-        columns={t: c for c, t in finals if counts[t] == 1},
+        columns={n: c for c, n in finals if counts[n] == 1},
         names=set(counts),
-        ambiguous=[c.name for c, t in finals if counts[t] > 1],
-        ambiguous_names={t for t, k in counts.items() if k > 1},
-        label_names={t for c, t in finals if _is_label(c)},
+        ambiguous={c.name: n for c, n in finals if counts[n] > 1},
+        ambiguous_names={n for n, k in counts.items() if k > 1},
+        label_names={n for c, n in finals if n != "value" and _is_label(c)},
         nrows=frame.nrows,
     )
-
-
-# --------------------------------------------------------------------------
-# Term rules
-
-
-_INTERCEPTS = frozenset({"(Intercept)", "Intercept", "intercept", "const"})
-_FACTOR_FORMS = (
-    # R: factor(x)L, as.factor(x)L; L may hold spaces, dots, brackets. Not factor(x, ...):
-    # extra arguments (ordered=TRUE, ...) can mean other contrasts.
-    re.compile(r"(?:as\.)?factor\((?P<var>[^(),]+)\)(?P<lvl>.+)", re.S),
-    # formulaic/patsy: C(x)[T.L], C(x, Treatment(reference=...))[T.L]
-    re.compile(r"C\(\s*(?P<var>[^,()]+?)\s*(?:,.*)?\)\[T\.(?P<lvl>.+)\]", re.S),
-    # C(x)[L] (full-rank coding, no extra arguments)
-    re.compile(r"C\(\s*(?P<var>[^,()]+?)\s*\)\[(?P<lvl>.+)\]", re.S),
-    # x[T.L] for a string or category column used directly
-    re.compile(r"(?P<var>[A-Za-z_.][A-Za-z0-9_.]*)\[T\.(?P<lvl>.+)\]", re.S),
-)
-_INTERACTION = re.compile(r"(?<!:):(?!:)")  # a single colon; fixest's x::L is left whole
-
-
-class _TermContext:
-    """What the input data says about names and factor levels (for the data-aware rules)."""
-
-    def __init__(self, data: Frame | None):
-        self.names = frozenset(c.name for c in data.columns) if data is not None else frozenset()
-        self._text = (
-            {c.name: c for c in data.columns if c.type in _TEXT} if data is not None else {}
-        )
-        self._levels: dict[str, frozenset[str]] = {}
-
-    def levels(self, name: str) -> frozenset[str]:
-        if name not in self._levels:
-            col = self._text.get(name)
-            self._levels[name] = frozenset(col.labels or ()) if col is not None else frozenset()
-        return self._levels[name]
-
-    @property
-    def factors(self) -> Iterable[str]:
-        return self._text
-
-
-def _factor_one(label: str) -> str | None:
-    for rx in _FACTOR_FORMS:
-        m = rx.fullmatch(label)
-        if m:
-            return f"{m['var'].strip()}::{m['lvl']}"
-    return None
-
-
-def _bare_one(label: str, ctx: _TermContext) -> str | None:
-    if "::" in label or label in ctx.names:
-        return None
-    found = [
-        f"{x}::{label[len(x) :]}"
-        for x in ctx.factors
-        if len(label) > len(x) and label.startswith(x) and label[len(x) :] in ctx.levels(x)
-    ]
-    return found[0] if len(found) == 1 else None
-
-
-def _per_part(one: Callable[[str], str | None]) -> Callable[[str], str | None]:
-    """Apply a rule to each part of an interaction (a:b), or else to the whole label."""
-
-    def rule(label: str) -> str | None:
-        parts = _INTERACTION.split(label)
-        if len(parts) > 1:
-            new = [one(p) or p for p in parts]
-            if new != parts:
-                return ":".join(new)
-        return one(label)
-
-    return rule
-
-
-def _rules(ctx: _TermContext) -> list[Callable[[str], str | None]]:
-    def intercept(s: str) -> str | None:
-        return "Intercept" if s in _INTERCEPTS and s not in ctx.names else None
-
-    def fit(s: str) -> str | None:
-        if s.startswith("fit_") and s[4:] in ctx.names and s not in ctx.names:
-            return s[4:]
-        return None
-
-    return [intercept, _per_part(_factor_one), fit, _per_part(lambda s: _bare_one(s, ctx))]
-
-
-def _apply_term_rules(labels: list[str], ctx: _TermContext) -> tuple[dict[str, str], bool]:
-    """Rewrite distinct labels rule by rule. A rule is kept only if it stays one-to-one on
-    this side. Returns the changed labels and whether any rule had to be skipped."""
-    current = {s: s for s in labels}
-    skipped = False
-    for rule in _rules(ctx):
-        proposal = {o: rule(c) or c for o, c in current.items()}
-        if proposal == current:
-            continue
-        if len(set(proposal.values())) == len(proposal):
-            current = proposal
-        else:
-            skipped = True
-    return {o: c for o, c in current.items() if o != c}, skipped
 
 
 # --------------------------------------------------------------------------
@@ -513,30 +412,54 @@ def _choose_keys(
 
 
 def _key_cells(
-    s: _Side,
-    side: SideName,
+    sa: _Side,
+    sb: _Side,
     keys: list[str],
-    spec: CompareSpec,
-    ctx: _TermContext,
+    terms: frozenset[str],
+    ctx: TermContext,
     record: _Record,
     outcomes: list[str],
-) -> list[list[Any]]:
-    out = []
+) -> tuple[list[list[Any]], list[list[Any]]]:
+    """Each key column's cells on both sides, with the labels of model terms (the keys in
+    ``terms``) written one way."""
+    out: tuple[list[list[Any]], list[list[Any]]] = ([], [])
     for k in keys:
-        col = s.columns[k]
-        labels = None
-        if spec.preset == "statistics" and k in _TERM_KEYS and col.type in _TEXT:
-            labels = col.labels or ()
-            live = col.values if col.mask is None else col.values[~np.asarray(col.mask, bool)]
-            used = np.unique(np.asarray(live, dtype=np.int64)).tolist()
-            changes, skipped = _apply_term_rules(list(dict.fromkeys(labels[i] for i in used)), ctx)
-            for old, new in changes.items():
-                record(side, "term", old, new)
+        cols = (sa.columns[k], sb.columns[k])
+        labels: list[tuple[str, ...] | None] = [None, None]
+        if k in terms and all(c.type in _TEXT for c in cols):
+            used = [_used_labels(c) for c in cols]
+            *changes, skipped = term_labels(used[0], used[1], ctx)
             if skipped and "ambiguous_terms" not in outcomes:
                 outcomes.append("ambiguous_terms")
-            labels = tuple(changes.get(lab, lab) for lab in labels)
-        out.append(_cells(col, labels))
+            sides: tuple[SideName, SideName] = ("a", "b")
+            for i, (side, col) in enumerate(zip(sides, cols, strict=True)):
+                for old, new in changes[i].items():
+                    record(side, "term", old, new)
+                labels[i] = tuple(changes[i].get(lab, lab) for lab in col.labels or ())
+        for cells, col, new_labels in zip(out, cols, labels, strict=True):
+            cells.append(_cells(col, new_labels))
     return out
+
+
+def _used_labels(col: Column) -> list[str]:
+    live = col.values if col.mask is None else col.values[~np.asarray(col.mask, bool)]
+    used = np.unique(np.asarray(live, dtype=np.int64)).tolist()
+    return list(dict.fromkeys((col.labels or ())[i] for i in used))
+
+
+def _no_values(col: Column) -> bool:
+    return col.mask is not None and bool(np.all(col.mask))
+
+
+def _value_kind(ca: Column, cb: Column) -> Literal["numeric", "exact"] | None:
+    """How a column is compared, or None when its types differ in kind: numbers against
+    anything else, or dates against datetimes. Either of these is compared with text as
+    written. A column without any value has no type of its own: it takes the other side's."""
+    types = {c.type for c in (ca, cb) if not _no_values(c)}
+    numeric = {t in _NUMERIC for t in types}
+    if len(numeric) > 1 or types == {"date", "datetime"}:
+        return None
+    return "exact" if numeric == {False} else "numeric"
 
 
 def _numeric(name: str, col: Column, idx: np.ndarray) -> Column:
@@ -570,25 +493,102 @@ def _exact(name: str, ca: Column, cb: Column, ia: np.ndarray, ib: np.ndarray):
     )
 
 
+def _row_names(side: _Side, declared: list[str] | None) -> set[str]:
+    """The columns that name the rows of a table without keys (see the module docstring)."""
+    matrix = set(side.columns) == {"row", "col", "value"}
+    return {
+        n
+        for n in (*side.columns, *side.ambiguous_names)
+        if n in (declared or ())
+        or (matrix and n != "value")
+        or (n in side.label_names and _ROW_NAME.fullmatch(n))
+    }
+
+
+def _rename(side: _Side, old: str, new: str) -> _Side:
+    def swap(names: Iterable[str]) -> set[str]:
+        return {new if n == old else n for n in names}
+
+    columns = {new if n == old else n: c for n, c in side.columns.items()}
+    names, labels = swap(side.names), swap(side.label_names)
+    return replace(side, columns=columns, names=names, label_names=labels)
+
+
+def _name_vector(vector: _Side, other: _Side) -> list[tuple[str, str]]:
+    """A vector's columns have no names of their own: the harness calls its values "value",
+    and its names become "term". Each takes the name of the only column it can match in
+    ``other``: its values the only numeric column, its names the only label column."""
+    if vector.ambiguous or other.ambiguous or not set(vector.columns) <= {"term", "value"}:
+        return []
+    numbers = [n for n, c in other.columns.items() if c.type in _NUMERIC]
+    labels = [n for n in other.columns if n in other.label_names]
+    out = []
+    values = vector.columns.get("value")
+    if values is not None and values.type in _NUMERIC and "value" not in other.columns:
+        out += [("value", n) for n in numbers if len(numbers) == 1]
+    if "term" in vector.label_names and "term" not in other.columns:
+        out += [("term", n) for n in labels if len(labels) == 1]
+    return out
+
+
+def _value_count(side: _Side, names: set[str]) -> int:
+    """How many output values a side's table holds: its cells outside the columns ``names``."""
+    return side.nrows * sum(n not in names for n in (*side.columns, *side.ambiguous.values()))
+
+
 def _align_table(
     name: str,
-    fa: Frame,
-    fb: Frame,
+    sa: _Side,
+    sb: _Side,
     spec: CompareSpec,
     declared: list[str] | None,
-    ctx: _TermContext,
+    ctx: TermContext,
     record: _Record,
 ) -> AlignedTable:
-    sa = _prepare(fa, "a", spec, record)
-    sb = _prepare(fb, "b", spec, record)
+    terms = {"term", "row", "col"} if spec.preset == "statistics" else set()
+    for old, new in _name_vector(sa, sb):
+        record("a", "column", old, new)
+        sa = _rename(sa, old, new)
+        terms |= {new} if old in terms else set()
+    for old, new in _name_vector(sb, sa):
+        record("b", "column", old, new)
+        sb = _rename(sb, old, new)
+        terms |= {new} if old in terms else set()
+    t = _match_rows(name, sa, sb, spec, declared, frozenset(terms), ctx, record)
+    names = set(t.keys)
+    if not names:  # a column that is compared is output, whatever its name
+        names = _row_names(sa, declared) | _row_names(sb, declared)
+        names -= {*t.value_columns, *t.type_mismatch}
+    if not t.keys:
+        t.row_labels = [n for n in (*t.only_a_columns, *t.only_b_columns) if n in names]
+        t.only_a_columns = [n for n in t.only_a_columns if n not in names]
+        t.only_b_columns = [n for n in t.only_b_columns if n not in names]
+    if t.only_a_columns or t.only_b_columns:
+        t.outcomes.insert(1 if t.ambiguous else 0, "different_columns")
+    for s, x, y in (("a", sa, sb), ("b", sb, sa)):  # and the columns those would have matched
+        met = [c.name for n, c in x.columns.items() if n in y.ambiguous_names - names]
+        if met:
+            t.ambiguous[s] = [*t.ambiguous.get(s, []), *met]
+    t.rows = {"a": sa.nrows, "b": sb.nrows}
+    t.values = {"a": _value_count(sa, names), "b": _value_count(sb, names)}
+    t.shared = sum(n in sb.columns and n not in names for n in sa.columns)
+    return t
+
+
+def _match_rows(
+    name: str,
+    sa: _Side,
+    sb: _Side,
+    spec: CompareSpec,
+    declared: list[str] | None,
+    terms: frozenset[str],
+    ctx: TermContext,
+    record: _Record,
+) -> AlignedTable:
     outcomes: list[str] = []
-    ambiguous = {s: x.ambiguous for s, x in (("a", sa), ("b", sb)) if x.ambiguous}
+    ambiguous = {s: list(x.ambiguous) for s, x in (("a", sa), ("b", sb)) if x.ambiguous}
     if ambiguous:
         outcomes.append("ambiguous_columns")
-    if spec.preset == "statistics" and any(
-        (p in sa.names) != (p in sb.names) for p in PRIMARY_COLUMNS
-    ):
-        outcomes.append("primary_column_missing")
     common = [n for n in sa.columns if n in sb.columns]
     t = AlignedTable(
         name=name,
@@ -624,13 +624,13 @@ def _align_table(
     for n in common:
         if n in keys:
             continue
-        ta, tb = sa.columns[n].type, sb.columns[n].type
-        # label families differ only as bool against text, which this already catches
-        if (ta in _NUMERIC) == (tb in _NUMERIC):
-            values.append(n)
-            t.value_kinds[n] = "numeric" if ta in _NUMERIC else "exact"
+        ca, cb = sa.columns[n], sb.columns[n]
+        kind = _value_kind(ca, cb)
+        if kind is None:
+            t.type_mismatch[n] = (ca.type, cb.type)
         else:
-            t.type_mismatch[n] = (ta, tb)
+            values.append(n)
+            t.value_kinds[n] = kind
     if t.type_mismatch:
         outcomes.append("column_types_differ")
 
@@ -648,8 +648,7 @@ def _align_table(
         outcomes.append("aligned_by_position")
         t.key_values = [(i,) for i in range(sa.nrows)]
     else:
-        cells_a = _key_cells(sa, "a", keys, spec, ctx, record, outcomes)
-        cells_b = _key_cells(sb, "b", keys, spec, ctx, record, outcomes)
+        cells_a, cells_b = _key_cells(sa, sb, keys, terms, ctx, record, outcomes)
         types = [(sa.columns[k].type, sb.columns[k].type) for k in keys]
         fam_differs = any(_family(x) != _family(y) for x, y in types)
         tol = [
@@ -725,29 +724,39 @@ def align(
     if len(names_a) == 1 and len(names_b) == 1 and names_a[0] != names_b[0]:
         pairs = [(names_a[0], names_b[0])]
         recorder(names_a[0])("b", "table", names_b[0], names_a[0])
-        only_a: list[str] = []
-        only_b: list[str] = []
     else:
         pairs = [(n, n) for n in names_a if n in b]
-        only_a = [n for n in names_a if n not in b]
-        only_b = [n for n in names_b if n not in a]
+    paired = [(na, *_prepare(a[na], b[nb], spec, recorder(na))) for na, nb in pairs]
+    met_a, met_b = {na for na, _ in pairs}, {nb for _, nb in pairs}
+    alone_a = {n: _alone(f, "a", spec) for n, f in a.items() if n not in met_a}
+    alone_b = {n: _alone(f, "b", spec) for n, f in b.items() if n not in met_b}
 
-    declared = list(dict.fromkeys(_key_name(k, spec) for k in spec.keys)) if spec.keys else None
-    ctx = _TermContext(data)
-    tables = [_align_table(na, a[na], b[nb], spec, declared, ctx, recorder(na)) for na, nb in pairs]
+    all_names = set().union(*(s.names for s in (*alone_a.values(), *alone_b.values())))
+    all_names = all_names.union(*(sa.names | sb.names for _, sa, sb in paired))
+    declared = _declared(spec, all_names)
+    only_a = {n: _value_count(s, _row_names(s, declared)) for n, s in alone_a.items()}
+    only_b = {n: _value_count(s, _row_names(s, declared)) for n, s in alone_b.items()}
+    ctx = TermContext(data)
+    tables = [_align_table(n, sa, sb, spec, declared, ctx, recorder(n)) for n, sa, sb in paired]
     outcomes = ["table_missing"] if only_a or only_b else []
-    if declared:
-        seen_names = side_names(a, "a", spec) | side_names(b, "b", spec)
-        if any(k not in seen_names for k in declared):
-            outcomes.append("declared_key_unused")
+    if declared and any(k not in all_names for k in declared):
+        outcomes.append("declared_key_unused")
     for t in tables:
         outcomes += [o for o in t.outcomes if o not in outcomes]
     return AlignmentReport(tables, only_a, only_b, mappings, outcomes)
 
 
-def side_names(frames: Mapping[str, Frame], side: SideName, spec: CompareSpec) -> set[str]:
-    """The column names a side's tables have after the preset and the side's column map."""
-    names: set[str] = set()
-    for frame in frames.values():
-        names |= _prepare(frame, side, spec, lambda *_: None).names
-    return names
+def _alone(frame: Frame, side: SideName, spec: CompareSpec) -> _Side:
+    """A table that only one side returned."""
+    a, b = (frame, None) if side == "a" else (None, frame)
+    return _prepare(a, b, spec, lambda *_: None)[side == "b"]
+
+
+def _declared(spec: CompareSpec, names: set[str]) -> list[str] | None:
+    """The declared keys as the tables' columns, called ``names``, are called."""
+    if not spec.keys:
+        return None
+    keys = [normalize_name(k) for k in spec.keys]
+    if spec.preset == "statistics":
+        keys = [k if k in names else mapped_label(k) for k in keys]
+    return list(dict.fromkeys(keys))

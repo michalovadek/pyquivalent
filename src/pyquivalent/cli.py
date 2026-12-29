@@ -1,11 +1,11 @@
 """The command-line tool.
 
 - ``pyquivalent run <file> [--out DIR] [--sizes 10000,...] [--quick] [--integrity L]
-  [--sandbox none|systemd] [--stage install|execute|compare|all]`` runs a submission and
-  prints the summary. The exit code is 0 whatever the sides' agreement: the record holds
-  degrees, never verdicts. ``--stage`` runs one stage only (CI runs install, execute and
-  compare as separate steps or jobs; every stage after install needs the same file, sizes
-  and sandbox); a stage before compare prints where ``raw/`` is. ``--sandbox systemd``
+  [--sandbox none|systemd] [--side-total SECONDS] [--stage install|execute|compare|all]``
+  runs a submission and prints the summary. The exit code is 0 whatever the sides'
+  agreement: the record holds degrees, never verdicts. ``--stage`` runs one stage only; the
+  later ones need the same file, ``--out`` and ``--sizes``, and execute the same
+  ``--sandbox``. A stage before compare prints where ``raw/`` is. ``--sandbox systemd``
   (Linux) runs every side process as a systemd unit of the side's own user, ``pyq-a`` or
   ``pyq-b`` (``pyquivalent.sandbox``), which makes the integrity ``isolated-users``;
   without it ``--integrity`` is ``local`` (the default) or ``shared-user``. An
@@ -52,15 +52,24 @@ EXIT_USAGE = 2
 EXIT_TEMPFAIL = 75  # sysexits EX_TEMPFAIL: try again later
 QUICK = {"pairs": 1, "min_rounds": 3, "max_rounds": 3, "warmups": 1}
 STAGE_CHOICES = (*STAGES, "all")
+PLAIN = {"█": "#", "░": ".", "±": "+/-"}  # the summary's symbols where they cannot be shown
+
+
+def _encodable(c: str, encoding: str) -> str:
+    try:
+        c.encode(encoding)
+    except UnicodeEncodeError:
+        return PLAIN.get(c, "?")
+    return c
 
 
 def _print(text: str, *, err: bool = False) -> None:
     stream = sys.stderr if err else sys.stdout
     try:
         print(text, file=stream)
-    except UnicodeEncodeError:  # a console that cannot show the text
+    except UnicodeEncodeError:  # a console or a pipe that cannot show the text
         enc = getattr(stream, "encoding", None) or "ascii"
-        print(text.encode(enc, "replace").decode(enc), file=stream)
+        print("".join(_encodable(c, enc) for c in text), file=stream)
 
 
 def _slug(text: str, limit: int = 40) -> str:
@@ -140,7 +149,8 @@ def _parser() -> argparse.ArgumentParser:
         "--stage",
         choices=STAGE_CHOICES,
         default="all",
-        help="run one stage only (default: all); later stages need the same file and options",
+        help="run one stage only (default: all); later stages need the same file, --out, "
+        "--sizes and --sandbox",
     )
     val = sub.add_parser("validate", help="print the normalised submission or its problems")
     val.add_argument("file", type=Path)
@@ -156,10 +166,20 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _make_directory(out: Path) -> bool:
+    """Create the output directory; False, with a message, when that is impossible."""
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        _print(f"pyquivalent: cannot use {out}: {exc}", err=True)
+        return False
+    return True
+
+
 def _report(record_path: Path) -> None:
     rec = json.loads(record_path.read_text(encoding="utf-8"))
     _print(format_summary(rec))
-    _print(f"\nrecord: {record_path}")
+    _print(f"record: {record_path}")
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -181,6 +201,8 @@ def _run(args: argparse.Namespace) -> int:
         _print(f"pyquivalent: {exc}", err=True)
         return EXIT_USAGE
     stages = STAGES if args.stage == "all" else (args.stage,)
+    if "install" in stages and not _make_directory(out):
+        return EXIT_USAGE
     try:
         path = run_submission(
             sub,
@@ -254,6 +276,8 @@ def _data(args: argparse.Namespace) -> int:
     except RecipeError as exc:
         _print(f"invalid generator parameters: {exc}", err=True)
         return EXIT_INVALID
+    if not _make_directory(args.out):
+        return EXIT_USAGE
     write_frame(gen.frame, args.out)
     frame = gen.frame
     _print(

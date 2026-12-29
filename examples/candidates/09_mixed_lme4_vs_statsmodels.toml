@@ -1,6 +1,6 @@
 # Expected: both fit the same REML random-intercept model, but with different optimisers
 # and stopping rules, so fixed effects agree to about 5 to 8 digits and their standard
-# errors to about 4 to 7.
+# errors to about 3 to 5.
 title = "Random intercepts: R lme4 vs statsmodels MixedLM"
 description = "Fixed effects of a REML random-intercept model on panel data."
 

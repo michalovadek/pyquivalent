@@ -6,6 +6,9 @@ from pyquivalent import config
 def test_cache_dir_honours_env(monkeypatch, tmp_path):
     monkeypatch.setenv("PYQ_CACHE", str(tmp_path / "c"))
     assert config.cache_dir() == Path(tmp_path / "c")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYQ_CACHE", "relative")  # the sides run in other directories
+    assert config.cache_dir() == tmp_path / "relative"
 
 
 def _default_cache(monkeypatch, tmp_path, platform: str) -> Path:
