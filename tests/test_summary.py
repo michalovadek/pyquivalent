@@ -22,7 +22,7 @@ from pyquivalent.align import align
 from pyquivalent.frame import Column, Frame
 from pyquivalent.record import alignment_json, size_outcomes, to_json_safe, worst_rows
 from pyquivalent.submission import CompareSpec
-from pyquivalent.summary import OUTCOME_TEXT, _digits, _percent, _times, format_summary
+from pyquivalent.summary import OUTCOME_TEXT, _digits, _percent, format_summary, quartiles, times
 
 EXPECTED = Path(__file__).with_name("summary_pitfalls.txt")
 INF, NA = math.inf, None
@@ -472,7 +472,13 @@ def test_digits_never_read_negative_zero() -> None:
     ],
 )  # fmt: skip
 def test_median_time_per_call(a, b, want) -> None:
-    assert _times({"a": {"per_call_ns": a}, "b": {"per_call_ns": b}}) == want
+    assert times({"a": {"per_call_ns": a}, "b": {"per_call_ns": b}}) == want
+
+
+def test_quartiles_are_the_numbers_behind_the_times() -> None:
+    speed = {"a": {"per_call_ns": [3.0, 1.0, 2.0]}, "b": None}
+    assert quartiles(speed, "a") == (1.0, 2.0, 3.0)
+    assert quartiles(speed, "b") is None and quartiles(None, "a") is None
 
 
 def test_version_lines() -> None:

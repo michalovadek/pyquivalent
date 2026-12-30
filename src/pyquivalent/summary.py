@@ -12,6 +12,9 @@ marks a size where something could not be compared, a side failed or the inputs 
 
 Values go by a plain name (``_name_of``), such as "estimate of x2" or "y of cluster c3",
 so that no knowledge of the outputs' tables is needed.
+
+``difference``, ``times``, ``compared`` and ``marked`` give one size's cells of the table, for
+other pages that show records; ``quartiles`` gives the numbers behind ``times``.
 """
 
 from __future__ import annotations
@@ -172,22 +175,34 @@ def _unit(ns: float) -> tuple[str, float]:
     return "s", 1e9
 
 
-def _times(speed: Any) -> tuple[str, str]:
-    """Each side's median time per call over the timed rounds, ± half the interquartile
-    range, both in the slower side's unit and to three significant digits. The quartiles
-    are at (n + 1) p, so three rounds give half their full range; one round has no spread."""
-    rounds = [clean_ns(_mapping(_mapping(speed).get(s)).get("per_call_ns")) for s in SIDES]
-    quartiles = [np.quantile(x, (0.25, 0.5, 0.75), method="weibull") if x else None for x in rounds]
-    unit, scale = _unit(max((float(q[1]) for q in quartiles if q is not None), default=0.0))
+def _rounds(speed: Any, s: str) -> list[float]:
+    return clean_ns(_mapping(_mapping(speed).get(s)).get("per_call_ns"))
+
+
+def quartiles(speed: Any, s: str) -> tuple[float, float, float] | None:
+    """The quartiles of side ``s``'s times per call over the timed rounds, in ns. They are at
+    (n + 1) p, so three rounds give their lowest, middle and highest time."""
+    rounds = _rounds(speed, s)
+    if not rounds:
+        return None
+    low, median, high = np.quantile(rounds, (0.25, 0.5, 0.75), method="weibull").tolist()
+    return low, median, high
+
+
+def times(speed: Any) -> tuple[str, str]:
+    """Each side's median time per call, ± half the interquartile range, both in the slower
+    side's unit and to three significant digits. One round has no spread."""
+    found = [quartiles(speed, s) for s in SIDES]
+    unit, scale = _unit(max((q[1] for q in found if q is not None), default=0.0))
     texts = []
-    for x, q in zip(rounds, quartiles, strict=True):
+    for s, q in zip(SIDES, found, strict=True):
         if q is None:
             texts.append("not measured")
             continue
-        low, median, high = (float(v) / scale for v in q)
+        low, median, high = (v / scale for v in q)
         rounded = float(f"{median:.3g}")
         places = max(0, 2 - math.floor(math.log10(rounded))) if rounded > 0 else 0
-        spread = f" ± {(high - low) / 2:,.{places}f}" if len(x) > 1 else ""
+        spread = f" ± {(high - low) / 2:,.{places}f}" if len(_rounds(speed, s)) > 1 else ""
         texts.append(f"{median:,.{places}f}{spread} {unit}")
     return texts[0], texts[1]
 
@@ -259,7 +274,7 @@ def _status(side: Mapping[str, Any]) -> str:
     return STATUS_TEXT.get(str(status), str(status))
 
 
-def _difference(size: Mapping[str, Any]) -> str:
+def difference(size: Mapping[str, Any]) -> str:
     """The largest difference as a percentage; or that everything is equal, or that nothing
     was compared, with the reason if a side or the data is it."""
     agreement = _mapping(size.get("agreement"))
@@ -401,7 +416,15 @@ def _notes(size: Mapping[str, Any]) -> list[str]:
     return notes + _side_notes(size, "a") + _side_notes(size, "b")
 
 
-def _marked(size: Mapping[str, Any]) -> bool:
+def compared(size: Mapping[str, Any]) -> str:
+    """How many values were compared, out of the most that one side returned."""
+    v = _mapping(_mapping(size.get("agreement")).get("values"))
+    return f"{v['compared']:,} of {max(v['on_a'], v['on_b']):,}" if v else "-"
+
+
+def marked(size: Mapping[str, Any]) -> bool:
+    """Whether the size gets a ``!``: something could not be compared, a side failed or the
+    inputs differed."""
     agreement = _mapping(size.get("agreement"))
     return bool(
         agreement.get("not_comparable")
@@ -430,16 +453,14 @@ def _table(sizes: list[dict], sides: Mapping[str, Any]) -> list[str]:
     timed = any(size.get("speed") for size in sizes)
     rows = [["size", "differ by at most", *(names if timed else []), "values compared"]]
     for size in sizes:
-        v = _mapping(_mapping(size.get("agreement")).get("values"))
-        compared = f"{v['compared']:,} of {max(v['on_a'], v['on_b']):,}" if v else "-"
-        times = _times(size.get("speed")) if timed else ()
-        rows.append([_count(size.get("size")), _difference(size), *times, compared])
+        cells = times(size.get("speed")) if timed else ()
+        rows.append([_count(size.get("size")), difference(size), *cells, compared(size)])
     header, *body = _aligned_text(rows)
     lines = [f"  {header}"]
     if timed:
         lines.insert(0, " " * (2 + header.index(names[0])) + "median time per call ± IQR/2")
     for size, text in zip(sizes, body, strict=True):
-        lines.append(("! " if _marked(size) else "  ") + text)
+        lines.append(("! " if marked(size) else "  ") + text)
         lines += [" " * 14 + note for note in _notes(size)]
     return lines
 
