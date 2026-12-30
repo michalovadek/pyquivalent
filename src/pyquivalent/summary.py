@@ -190,8 +190,9 @@ def quartiles(speed: Any, s: str) -> tuple[float, float, float] | None:
 
 
 def times(speed: Any) -> tuple[str, str]:
-    """Each side's median time per call ± the interquartile range, both in the slower side's
-    unit and to three significant digits. One round has no spread. The two ranges should
+    """Each side's median time per call ± the interquartile range, in the slower side's unit.
+    The median is given to three significant digits or, from 1,000 s on, in whole seconds. The
+    range has as many decimals as the median. One round has no spread. The two ranges should
     overlap when both sides run the same code. In simulations from timings on GitHub's
     runners they nearly always did; with half the range, one in 50 did not."""
     found = [quartiles(speed, s) for s in SIDES]

@@ -265,13 +265,13 @@ def test_crash_tail_never_starts_inside_a_path(workers, work) -> None:
 
 
 def test_parse_event_line() -> None:
-    assert parse_event_line('@@PYQ@@ {"event":"bye"}\r\n') == {"event": "bye"}
+    assert parse_event_line('@@PYQ@@ {"event":"x"}\r\n') == {"event": "x"}
     assert parse_event_line("hello") is None
     assert parse_event_line("@@PYQ@@ not json") is None
 
 
 def test_event_after_partial_user_line() -> None:
-    assert parse_event_line('partial@@PYQ@@ {"event":"bye"}') == {"event": "bye"}
+    assert parse_event_line('partial@@PYQ@@ {"event":"x"}') == {"event": "x"}
 
 
 FAKE = """
@@ -344,7 +344,7 @@ def test_r_worker(workers, work, rscript) -> None:
 
 def test_worker_batch_cap_from_the_job(work) -> None:
     w = Worker(_py_launch(), _job(work, OK, data_bytes=200 * 2**20), work / "w")
-    assert w.batch_cap == 2  # 512 MB over 200 MB
+    assert w.batch_cap == 2  # 512 MiB over 200 MiB
     polars = Worker(_py_launch(), _job(work, OK, data_bytes=200 * 2**20, frame="polars"),
                     work / "w2")  # fmt: skip
     assert polars.batch_cap is None

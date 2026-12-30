@@ -167,8 +167,7 @@ class Submission:
         }
 
     def public_json(self) -> dict:
-        """``to_json`` as published: local CSV and environment paths reduced to their
-        basenames, URL credentials hidden (``publish.public_submission``)."""
+        """``to_json`` as published, without local paths or URL credentials."""
         return public_submission(self.to_json())
 
     def content_hash(self) -> str:

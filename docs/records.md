@@ -178,7 +178,7 @@ The alignment outcomes say where the two outputs could not be lined up completel
 | `aligned_by_position` | Rows were paired by position. |
 | `ambiguous_terms` | A term rule was skipped because it would not map labels one to one. |
 | `key_types_differ` | A key column holds different types on the two sides, such as text and numbers. No row can match. |
-| `keys_not_unique` | Key values repeat on a side, where decimal numbers count as equal if they agree to 10 significant digits. Nothing is compared. |
+| `keys_not_unique` | Key values repeat on a side, where numbers with a fraction count as equal if they agree to 10 significant digits. Nothing is compared. |
 | `different_rows` | Some rows exist on one side only. |
 | `no_rows_matched` | No row matched by key. Nothing is compared. |
 | `order_differs` | With `order_matters`, the matched rows come in a different order. |

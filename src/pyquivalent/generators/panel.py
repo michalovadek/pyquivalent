@@ -2,10 +2,10 @@
 
 Rows are ordered by unit then period. With ``R = size - singletons`` regular
 rows, there are ``R // periods`` full units plus, if ``R % periods = r > 0``, one
-partial unit with ``r`` rows. When ``r == 1`` the last full unit gives up one
-row (``periods - 1``) and the partial unit has 2, so no regular unit is a
-one-row unit (impossible only for ``periods == 2``, where the stray row is
-dropped and ``size - 1`` rows result). ``attrition`` (unbalanced panels only)
+partial unit with ``r`` rows. When ``r == 1`` the last full unit, if there is
+one, gives up one row (``periods - 1``) and the partial unit has 2, so the
+remainder adds no one-row unit. With ``periods == 2`` the stray row is dropped
+instead and ``size - 1`` rows result. ``attrition`` (unbalanced panels only)
 drops each unit's rows from a random period onwards, which can leave fewer than
 ``size`` rows. ``singletons`` extra units are appended, one row each, in a
 random period. Unit labels are ``u1..um`` in row order, with no gaps. Draws are

@@ -1,7 +1,7 @@
 """Run orchestration: the stages of ``pyquivalent run``.
 
 1. **install** starts a new run (a fresh ``raw/`` with the run's identity and the
-   normalised submission) and builds both sides' environments into ``raw/envs.json``. An
+   normalised submission) and builds both sides' environments, listed in ``raw/envs.json``. An
    ``InstallError`` (the side's packages or its named interpreter) makes that side
    ``install_failed``, and the other side still runs. An ``InfraError`` (an outage, or a
    missing uv or Rscript) is never recorded and propagates.
@@ -140,14 +140,11 @@ def run_submission(
     stages: tuple[str, ...] = STAGES,
     sandbox: Sandbox | None = None,
 ) -> Path:
-    """Run the given stages of ``sub`` into ``out_dir``.
+    """Run the given stages of ``sub`` into ``out_dir`` (see the module docstring).
 
-    ``install`` starts a new run: it replaces ``out_dir/raw`` and builds both
-    environments. ``execute`` measures every size. ``compare`` reads ``raw/`` only and
-    writes ``out_dir/record.json``. Returns the record's path when ``compare`` ran,
-    otherwise ``out_dir/raw``. Raises ``InfraError`` on a network or service outage.
-    ``sandbox`` starts every side process (default: none, as the current user). A stage
-    that cannot go on in ``out_dir`` raises ``StageError``.
+    ``install`` replaces ``out_dir/raw``. Returns the record's path when ``compare`` ran,
+    otherwise ``out_dir/raw``. ``sandbox`` starts every side process (default: none, as the
+    current user). A stage that cannot go on in ``out_dir`` raises ``StageError``.
     """
     unknown = [s for s in stages if s not in STAGES]
     if unknown:

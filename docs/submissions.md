@@ -178,7 +178,8 @@ The default preset, `statistics`, knows the names that common packages give the 
 `t` or `z` is read as the test statistic only if it equals the estimate divided by its standard
 error, so a column of times keeps its name. `p` is read as the p-value only beside a test
 statistic. Summary statistics such as `sd` and `std` or `n` and `count` are paired when each side
-has only one of the two. A vector takes the names of the other side's only column.
+has only one of the two. A vector's values take the name of the other side's only numeric
+column. Its names take that of the other side's only text, category or true/false column.
 
 Term labels are matched across conventions as well. Examples are `(Intercept)` and `const`,
 `factor(g)b` and `C(g)[T.b]`, `z:x` and `x:z`, `I(x^2)` and `I(x ** 2)`, `log(x)` and

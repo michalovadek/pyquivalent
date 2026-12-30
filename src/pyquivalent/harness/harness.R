@@ -579,9 +579,8 @@ write_tables <- function(tables, dir) {
 
 # ---------------------------------------------------------------- run: the session
 
-# Forces deferred (ALTREP) strings in a result, inside the timed loop: anyNA() on every
-# character vector reachable as a list element (two levels: a named list of data.frames),
-# a data.frame column, names, row names, dimnames or factor levels. attr() and
+# Forces deferred (ALTREP) strings in a result, inside the timed loop (see Timing above). It
+# walks two levels of lists, enough for a named list of data.frames. attr() and
 # .row_names_info(x, 0L) read attributes without method dispatch or expansion, and other
 # objects (models, environments) are not walked: they are rejected later anyway.
 force_strings <- function(x, depth = 0L) {
@@ -879,9 +878,9 @@ packages_info <- function() {
 
 nonempty <- function(x) is_string(x) && nzchar(x)
 
-# The BLAS or LAPACK library in use, never "": sessionInfo() names an external library;
-# when it gives "" (R's own Rblas/Rlapack, as on Windows) and extSoftVersion() and
-# La_library() name no external one either, R's internal reference library is in use;
+# The BLAS or LAPACK library in use, never "": `named` if it names one (sessionInfo() for
+# BLAS, La_library() for LAPACK). When it does not (R's own Rblas/Rlapack, as on Windows) and
+# none of the `external` sources names one either, R's internal reference library is in use;
 # otherwise it is unknown.
 linear_algebra <- function(named, external, internal) {
   if (nonempty(named)) return(named)

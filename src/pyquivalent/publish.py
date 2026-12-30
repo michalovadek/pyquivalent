@@ -6,10 +6,10 @@ A record and its environment manifests are published, so they never hold a local
   install, a ``file://`` URL from ``uv pip freeze``, an R ``RemoteUrl`` that is a path)
   is recorded as ``"source": "local"`` with only its ``basename``. Credentials in a
   remote URL are replaced by ``***``.
-- **Manifests.** ``publish_manifest`` reduces package sources as above, the requested refs
-  as in the submission (``public_ref``),
-  then passes every string through the run's ``Scrubber``. The published hash is the hash
-  of this published manifest, so equal environments share one file.
+- **Manifests.** ``publish_manifest`` reduces package sources as above and the requested refs
+  as in the submission (``public_ref``), then passes every string through the run's
+  ``Scrubber``. The published hash is the hash of this published manifest, so equal
+  environments share one file.
 - **The submission.** ``public_submission`` keeps only the basename of a local CSV file
   and of an environment path (``"current"`` stays), publishes a requested local package
   ref as ``"<name> (local)"``, and hides URL credentials (``redact``: the user
@@ -147,9 +147,8 @@ def public_location(value: str | None) -> str | None:
 
 
 def public_submission(sub: Mapping[str, Any]) -> dict[str, Any]:
-    """The normalised submission (``Submission.to_json``) as published: local CSV and
-    environment paths reduced to their basenames, requested local package refs to
-    ``"<name> (local)"`` (``public_ref``), URL credentials hidden."""
+    """The normalised submission (``Submission.to_json``) as published (see the module
+    docstring)."""
     out = copy.deepcopy(dict(sub))
     for side in ("a", "b"):
         x = out.get(side)

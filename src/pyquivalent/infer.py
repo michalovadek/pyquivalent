@@ -45,7 +45,8 @@ def r_packages(code: str) -> list[str]:
 
 
 def python_packages(code: str) -> list[str]:
-    """Distributions for top-level imports that are not in the standard library."""
+    """The distributions of all modules the code imports, inside functions too, without the
+    standard library, in order of first import."""
     try:
         tree = ast.parse(code)
     except SyntaxError:

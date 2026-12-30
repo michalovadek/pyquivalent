@@ -1,14 +1,14 @@
 """The run record: JSON forms, extracts, input checks, outcomes and files.
 
-There is one record per run, with schema version ``RECORD_VERSION``. Everything here is a
-pure function of what the run measured, so the compare stage can rebuild a record from
-``raw/``; only ``run.compared_at`` differs.
+There is one record per run, with schema version ``RECORD_VERSION``. Everything in it but
+``run.compared_at`` and ``run.compare_version`` follows from what the run measured, so the
+compare stage can rebuild it from ``raw/``.
 
 **Numbers.** Floats are written with Python's ``repr``, which round-trips exactly. NaN
-and the infinities are never written as bare JSON tokens. Cell values in extracts and
-worst rows are repr strings (``"0.1"``, ``"nan"``, ``"inf"``), and the digits of an
-infinite difference are ``"-inf"`` (``agreement.digits_json``). ``dumps`` refuses NaN
-outright, so nothing slips through.
+and the infinities are never written as bare JSON tokens (``dumps`` refuses them). Decimal
+numbers in extracts and the values ``a`` and ``b`` in worst rows are repr strings (``"0.1"``,
+``"nan"``, ``"inf"``). The digits of an infinite difference are ``"-inf"``
+(``agreement.digits_json``).
 
 **Contract.** The top-level keys are ``record_version, pyquivalent_version,
 submission{id, content_hash, title, normalized}, run{id, started, finished, trigger,
@@ -16,9 +16,9 @@ idempotency_key, integrity, compare_version, compared_at}, machine{...}, sides{a
 sizes[...], envs{a, b}``. ``pyquivalent_version`` is the version that installed and
 executed the run; ``run.compare_version`` and ``run.compared_at`` are the version and UTC
 time of the compare stage that built this record. ``run.integrity`` is one of
-``INTEGRITY_LEVELS``: ``local`` (a local run, the default), ``isolated-users`` (each side
-as its own OS user, Linux; only with ``--sandbox systemd``, see ``run``) or
-``shared-user``. These too are part of the contract:
+``INTEGRITY_LEVELS``: ``local`` (without a sandbox), ``isolated-users`` (each side as its own
+OS user, with ``--sandbox systemd``) or ``shared-user``, which only the registry writes, in
+place of ``local``. These too are part of the contract:
 
 - **No local paths** (``publish``): ``submission.normalized`` keeps only the basename of
   a local CSV file or environment path, and shows a requested local package ref (also in
@@ -41,13 +41,10 @@ as its own OS user, Linux; only with ``--sandbox systemd``, see ``run``) or
 - ``sizes[].data``: for a CSV file, ``id`` is its basename; for a URL, the URL without
   credentials, with ``fetched_at`` and ``cache_hit``; both carry ``file_sha256``.
 - ``sizes[].agreement``: ``{tables, headline, values, not_comparable, outcomes}``, defined in
-  ``agreement``. ``headline`` is ``{digits, table, column, key}``, the fewest digits over
-  every numeric column except p-values, or null when no pair of values there has digits.
-  ``values`` is ``{compared, on_a, on_b, identical, missing_on_both, infinite_on_both}``.
-  ``not_comparable[]`` is ``{kind, table, column, key, count, a, b}`` for everything that
-  has no counterpart. In ``tables[].columns[]``, ``worst`` is the column's fewest digits,
-  ``cells`` its rows by class, ``not_comparable`` its cells missing on one side only and
-  ``mismatches`` a text column's cells that differ.
+  ``agreement``. ``headline`` is ``{digits, table, column, key}`` or null. In
+  ``tables[].columns[]``, ``worst`` is the column's fewest digits, ``cells`` its rows by class,
+  ``not_comparable`` its cells missing on one side only and ``mismatches`` a text column's
+  cells that differ.
 - ``sizes[].speed.<x>`` holds the warm samples only (``per_call_ns``, ``extract_ns``); each
   process's start-up, load and first-call times are under ``sizes[].sides.<x>``.
 - ``sizes[].data_error``: ``{kind, message}`` when the data could not be prepared, with
@@ -66,7 +63,8 @@ as its own OS user, Linux; only with ``--sandbox systemd``, see ``run``) or
   and ``extract`` at this size, in the order first seen, over every process: Python's as
   ``Category: message``, R's as the message. Only warnings the side's code let through
   (its own filters, ``suppressWarnings``) and only after loading; at most 20, each cut to
-  500 characters and scrubbed like error messages. ``warnings_capped`` is true when more
+  500 characters and scrubbed like error messages. pyquivalent's note that it removed links
+  from the side's output (``execute``) is listed here too. ``warnings_capped`` is true when more
   were raised than are kept. Outcome ``warned``.
 - ``sizes[].sides.<x>.log_tail`` (the end of the failing process's log, scrubbed of
   local paths) and ``sizes[].sides.<x>.not_run_reason``: ``timed_out_at_smaller_size``,
@@ -111,7 +109,6 @@ from .timing import SpeedResult
 RECORD_VERSION = 2
 TEXT_MAX = 4096  # error tracebacks and log tails, in characters
 ERRORED = frozenset({"load_error", "call_error", "crashed"})
-DATA_ERRORS = ("could_not_fetch_source", "input_too_large", "data_invalid")
 INTEGRITY_LEVELS = ("local", "isolated-users", "shared-user")
 RUN_KEYS = (
     "id", "started", "finished", "trigger", "idempotency_key", "integrity", "compare_version",

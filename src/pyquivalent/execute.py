@@ -8,8 +8,8 @@ statuses, errors, timings and the speed result (see ``raw``).
 
 **Failures.** When ``measure`` raises a side's worker error, that side gets its status
 (``load_error``, ``call_error``, ``unsupported``, ``timeout`` or ``crashed``), the error
-(traceback cut to 4 KB) and its log tail. If the other side has no first output yet, its
-first call is made in a fresh process, so its output is still recorded. A side that could
+and its log tail. If the other side has no first output yet, its first call is made in a
+fresh process, so its output is still recorded. A side that could
 not run at a size runs nothing there, and the other side then makes its first call alone
 (no speed): a side that failed to install (``install_failed`` at every size), and a side
 that timed out (``not_run`` at every larger size, reason ``timed_out_at_smaller_size``),
@@ -18,7 +18,8 @@ starting and in calls (``not_run`` at every later size, reason ``side_time_used`
 Data that cannot be prepared gives ``not_run`` on both sides (reason ``data_error``) and
 a ``data_error`` of kind ``could_not_fetch_source``, ``input_too_large`` or
 ``data_invalid``. ``InfraError`` propagates. Error texts are scrubbed of local paths, then
-cut to 4 KB. Only a side's first process at a size writes its input echo.
+cut to ``record.TEXT_MAX`` characters. Only a side's first process at a size writes its input
+echo.
 
 **Start order.** Each size's ``measure`` gets its own ``rng_seed``, derived from the run
 id and the size, so the order in which sides start varies between sizes and runs but is
@@ -449,7 +450,6 @@ def execute_stage(
     raw = out_dir / "raw"
     sub = load_submission(raw)
     envs = read_json(raw / "envs.json")
-    started = now()
     ex = _Execution(out_dir, sub, envs, limits, speed, sandbox)
     names: list[str] = []
     try:
@@ -460,11 +460,9 @@ def execute_stage(
     write_json(
         raw / "execute.json",
         {
-            "started": started,
             "finished": now(),
             "machine": machine_info(),
             "limits": asdict(limits),
-            "speed": asdict(speed),
             "sizes": names,
         },
     )

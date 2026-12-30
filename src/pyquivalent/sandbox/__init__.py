@@ -1,9 +1,8 @@
 """How a side's processes are started and stopped.
 
-``Sandbox`` runs them as the current user: the record's integrity is then ``local`` or
-``shared-user``. ``SystemdSandbox`` (Linux) runs every side process, at installation and at
-execution, as a transient systemd service of its own, started with ``sudo -n systemd-run``
-as the side's user (``pyq-a`` or ``pyq-b``):
+``Sandbox`` runs them as the current user. ``SystemdSandbox`` (Linux) runs every side
+process, at installation and at execution, as a transient systemd service of its own, started
+with ``sudo -n systemd-run`` as the side's user (``pyq-a`` or ``pyq-b``):
 
 - the file system is read-only (``ProtectSystem=strict``) except the paths a process is
   given (``ReadWritePaths``), ``/home`` is an empty tmpfs (``ProtectHome=tmpfs``) and

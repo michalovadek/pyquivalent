@@ -1,6 +1,6 @@
 # Missing values: 10% of x1 and 5% of the binary d are missing. Both sides drop incomplete
-# rows by default, so expected: 13+ digits. The pandas side should note that d, an integer
-# column with missing values, was widened to float64.
+# rows by default, so expected: 13+ digits. d, an integer column with missing values, reaches
+# the pandas side as float64, which the input check does not count as a difference.
 title = "OLS with missing values: R lm vs statsmodels"
 description = "Listwise deletion of incomplete rows on both sides."
 

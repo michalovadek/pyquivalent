@@ -530,7 +530,7 @@ Most differing values
       1,000   std_error of x2          0.033   0.0333   ██░░░░░░░░░░░░░░   2.0
 
 
-=== outputs that vary, warnings, changed data and a slow extract
+=== outputs that vary, warnings and a slow extract
 
        size   differ by at most   values compared
       1,000   0 (identical)       6 of 6

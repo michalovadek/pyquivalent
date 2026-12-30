@@ -78,9 +78,7 @@ def test_logit_separation(model):
     g = generate("cross_section/v1", {**params, "separation": True}, 1000, 1)
     x1, y = vals(g, "x1"), vals(g, "y")
     assert g.frame.column("y").type == "int32"
-    # Complete separation on x1: every 1 lies at or above every 0, so the logit and probit
-    # maximum-likelihood estimates do not exist. Setting y = 1 in x1's top decile alone
-    # left the rest mixed, and the estimate existed (seen in a real comparison run).
+    # complete separation on x1 (see ``cross_section.build``)
     assert x1[y == 1].min() >= x1[y == 0].max()
     # as many ones as the model drew, so the outcome's share is unchanged
     assert y.sum() == vals(plain, "y").sum()

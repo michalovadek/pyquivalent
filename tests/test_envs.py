@@ -409,8 +409,7 @@ def test_stale_build_dirs_are_cleaned(tmp_path):
 
 
 def test_venv_that_cannot_start_is_an_infra_error(monkeypatch, tmp_path):
-    # Some machines refuse to start programs from some directories (here: anywhere under
-    # %LOCALAPPDATA% except Temp), which is not the submitter's fault.
+    # the machine's setup, not the submitter's fault (see ``check_runs``)
     def refuse(*args, **kwargs):
         raise PermissionError(13, "Access is denied")
 
@@ -420,10 +419,7 @@ def test_venv_that_cannot_start_is_an_infra_error(monkeypatch, tmp_path):
 
 
 def test_side_packages_are_copied_from_the_uv_cache(monkeypatch, tmp_path):
-    # Seen on Windows: a venv elsewhere on the machine, inside a OneDrive folder, shared
-    # hardlinks with uv's cache; OneDrive made those files cloud placeholders, and Windows
-    # refuses new hardlinks to them (os error 396). uv falls back to copying only when a
-    # wheel's first file fails, so the side was recorded as "could not install".
+    # A hardlink into uv's cache can fail the install (see ``python_env``'s docstring).
     calls: list[list[str]] = []
 
     class Done(Exception):

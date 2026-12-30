@@ -7,7 +7,7 @@ decides pass or fail.
 **Infinities.** The formula is undefined when a or b is infinite. The same infinity on
 both sides agrees exactly. A number against an infinity, or infinities of opposite sign,
 count as an infinite difference: ``-inf`` digits, written ``"-inf"`` in JSON
-(``digits_json``). A column's percentiles cover its finite pairs only.
+(``digits_json``).
 
 **Values that cannot be compared.** No difference can be computed for a value missing on
 one side only. The same goes for a column, row or table on one side only and for numbers
@@ -57,7 +57,7 @@ from .submission import CompareSpec
 
 NOT_COMPARABLE = "values_not_comparable"  # the outcome for cells missing on one side only
 WORST_ROWS = 5  # finite rows kept per numeric column for the record's extracts
-# Outcomes after which a self-comparison means nothing (the outputs are not the same shape).
+# Outcomes after which two outputs of one side are still compared; any other blocks it.
 _BENIGN = frozenset({"aligned_by_position", "ambiguous_terms", "order_differs"})
 
 
@@ -171,9 +171,8 @@ class SelfAgreement(NamedTuple):
 
 
 def digits(a: np.ndarray, b: np.ndarray, scale: float, tau: float = TAU) -> np.ndarray:
-    """Digits of agreement of finite pairs: equal pairs get the cap, others
-    ``min(cap, -log10(|a-b| / max(|a|, |b|, tau*scale)))``. A difference that overflows
-    float64 is taken on the scaled values, ``|a/denom - b/denom|``, so digits stay finite."""
+    """Digits of agreement of finite pairs (see the module docstring). Equal pairs get the
+    cap."""
     a = np.asarray(a, dtype=np.float64)
     b = np.asarray(b, dtype=np.float64)
     out = np.full(a.shape, DIGITS_CAP)
@@ -228,7 +227,7 @@ def _first(parts: Mapping[str, np.ndarray]) -> dict[str, int]:
 
 
 def _scale(a: np.ndarray, b: np.ndarray) -> float:
-    """The RMS of the finite values of both sides, computed on scaled values when the
+    """The RMS of all values of a column's finite pairs, computed on scaled values when the
     squares overflow."""
     pooled = np.concatenate([a, b])
     if not pooled.size:
@@ -319,8 +318,7 @@ def _table(t: AlignedTable) -> TableAgreement:
 
 
 def _headline(tables: list[TableAgreement]) -> dict | None:
-    """The fewest digits over every numeric column but p-values, and where; None when no
-    pair of values there has digits."""
+    """The headline (see the module docstring) and where it occurs."""
     scored = [(c, t.table) for t in tables for c in t.columns if c.worst is not None]
     scored = [x for x in scored if not x[0].derived]
     if not scored:
@@ -402,8 +400,7 @@ def compare(report: AlignmentReport) -> AgreementReport:
 def self_agreement(
     first: Mapping[str, Frame], other: Mapping[str, Frame], spec: CompareSpec
 ) -> SelfAgreement:
-    """Two outputs of the same side, p-values included. ``digits`` is None when no pair of
-    numbers has digits, or when the alignment had blocking outcomes (``blocked``)."""
+    """Compare two outputs of the same side, p-values included."""
     rep = align(first, other, spec=spec, data=None)
     if any(o not in _BENIGN for o in rep.outcomes):
         return SelfAgreement(None, 0, 0, True)

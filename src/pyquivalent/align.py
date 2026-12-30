@@ -28,9 +28,9 @@ name the rows (``row_labels``): row names, an index or a vector's names, as the 
 call them, and a matrix's positions. ``value`` is the harnesses' name for a vector's values
 and never a key by itself, so a vector of text is compared like any other.
 
-The outcomes of each table are listed in the order they arise; ``docs/records.md`` explains
-them. ``table_missing`` and ``declared_key_unused`` are about the whole output.
-`AlignmentReport.outcomes` also repeats every table outcome once, so it is a complete summary.
+``docs/records.md`` explains the outcomes. ``table_missing`` and ``declared_key_unused`` are
+about the whole output. `AlignmentReport.outcomes` also repeats every table outcome once, so it
+is a complete summary.
 """
 
 from __future__ import annotations
@@ -61,7 +61,7 @@ from .submission import CompareSpec
 ESTIMATE_COLUMNS = ("estimate", "std_error")
 DERIVED_COLUMNS = ("p_value",)
 
-KEY_DIGITS = 10  # significant digits to which decimal keys are matched
+KEY_DIGITS = 10  # significant digits to which float64 keys are matched
 MAX_EXAMPLES = 5
 
 _NUMERIC, _TEXT = NUMBER_TYPES, TEXT_TYPES
@@ -74,7 +74,7 @@ _Record = Callable[[SideName, MappingKind, str, str], None]
 
 
 @dataclass
-class Mapping_:  # name avoids clashing with typing.Mapping
+class Mapping_:  # the name avoids a clash with collections.abc.Mapping
     side: SideName
     kind: MappingKind
     from_: str
@@ -123,7 +123,8 @@ class AlignmentReport:
 
 
 def _is_label(col: Column) -> bool:
-    """A string, category or bool column with at least one value (a candidate key)."""
+    """A string, category or bool column that has a value or no rows at all (a candidate
+    key)."""
     if col.type not in _AUTO_KEY:
         return False
     return col.mask is None or col.values.shape[0] == 0 or not bool(np.all(col.mask))
@@ -135,7 +136,7 @@ class _Side:
     names: set[str]  # every final name, ambiguous ones included
     ambiguous: dict[str, str]  # colliding columns: original name -> final name
     ambiguous_names: set[str]  # final names those columns collide on
-    label_names: set[str]  # final names with a label column (ambiguous ones included)
+    label_names: set[str]  # final names of label columns, ambiguous ones included, except "value"
     nrows: int
 
 
@@ -278,9 +279,12 @@ def _family(ctype: str) -> str:
 
 
 def _rounded(key: tuple) -> tuple:
-    """A key as it is matched: decimal numbers to KEY_DIGITS significant digits, since the
-    two sides may compute them differently."""
-    return tuple(float(f"{v:.{KEY_DIGITS}g}") if isinstance(v, float) else v for v in key)
+    """A key as it is matched: numbers with a fraction to KEY_DIGITS significant digits, since
+    the two sides may compute them differently. Whole numbers, such as ids, stay exact."""
+    return tuple(
+        float(f"{v:.{KEY_DIGITS}g}") if isinstance(v, float) and not v.is_integer() else v
+        for v in key
+    )
 
 
 def _match(ka: list[tuple], kb: list[tuple]) -> list[tuple[int, int]] | None:
@@ -610,8 +614,8 @@ def _match_rows(
 def align(
     a: Mapping[str, Frame], b: Mapping[str, Frame], *, spec: CompareSpec, data: Frame | None
 ) -> AlignmentReport:
-    """Align side A's tables with side B's. `data` is the input data, used by
-    the term rules that depend on it (bare factor levels, fixest's `fit_x`)."""
+    """Align side A's tables with side B's. `data` is the input data, whose columns and
+    levels the term rules look up (`names.TermContext`)."""
     names_a, names_b = list(a), list(b)
     mappings: list[Mapping_] = []
     seen: set[tuple] = set()

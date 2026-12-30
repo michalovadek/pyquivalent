@@ -74,9 +74,7 @@ import types
 import warnings
 from typing import Any
 
-# numpy is imported by _import_numpy(), which `run` calls only after it has claimed the
-# protocol channel, so a missing or broken numpy is reported as a load error.
-np: Any = None
+np: Any = None  # set by _import_numpy(), see the module docstring
 
 CLOCK = time.get_clock_info("perf_counter")
 PREFIX = "@@PYQ@@ "
@@ -309,7 +307,8 @@ def _date_col(name, days, mask=None):
 
 
 def _ticks_to_seconds(ticks, per_second):
-    """Integer ticks since the epoch -> float64 seconds, rounding only once at the end."""
+    """Integer ticks since the epoch -> float64 seconds. The whole seconds are exact, so only
+    the fraction and the sum are rounded."""
     ticks = np.asarray(ticks, dtype=np.int64)
     whole = ticks // per_second
     rest = ticks - whole * per_second
@@ -480,9 +479,9 @@ def _pandas_column(pd, name, s):
 
 
 def _pandas_index_columns(pd, index):
-    """Key columns for a pandas index. An unnamed integer index (RangeIndex or any other
-    integer Index without a name) is positional and gives none, so the schema does not
-    depend on whether pandas happened to keep a RangeIndex."""
+    """Key columns for a pandas index (see the module docstring). Unnamed levels of a
+    MultiIndex are called ``index_0``, ``index_1`` and so on, another unnamed index
+    ``index``."""
     if isinstance(index, pd.MultiIndex):
         out = []
         for i in range(index.nlevels):
@@ -551,7 +550,8 @@ def _scalar_array(obj):
 
 
 def _matrix_columns(arr):
-    """2-D array -> long format: row-major, 1-based int32 positions, float64 value."""
+    """2-D array -> long format: row-major, with 1-based int32 positions and the values
+    (numbers and booleans as float64)."""
     nrow, ncol = arr.shape
     rows = np.repeat(np.arange(1, nrow + 1), ncol)
     cols = np.tile(np.arange(1, ncol + 1), nrow)
@@ -833,7 +833,7 @@ class Session:
         self.warnings_new.append(text)
 
     def take_warnings(self):
-        """The warnings noted since the last call event."""
+        """The warnings noted since the last ``result`` event."""
         new, self.warnings_new = self.warnings_new, []
         return new
 
@@ -964,7 +964,6 @@ def cmd_run(job_path):
     proto_in, proto_out = _claim_channels()
 
     def emit(event):
-        # ensure_ascii: the wire is pure ASCII (non-ASCII text travels as JSON \u escapes)
         line = json.dumps(event, separators=(",", ":"), ensure_ascii=True)
         proto_out.write(PREFIX + line + "\n")
         proto_out.flush()

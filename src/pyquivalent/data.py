@@ -258,8 +258,8 @@ def _stamp(path: Path) -> str:
 
 
 def _fetch_url(url: str, cache: Path) -> tuple[bytes, dict]:
-    """The bytes at ``url``, from the download cache when there, and the fetch facts:
-    ``fetched_at`` (when they were downloaded) and ``cache_hit``."""
+    """The bytes at ``url``, from the download cache when there, and the fetch facts
+    ``fetched_at`` and ``cache_hit``."""
     cached = cache / "data" / hashlib.sha256(url.encode("utf-8")).hexdigest()
     if cached.is_file():
         return cached.read_bytes(), {"fetched_at": _stamp(cached), "cache_hit": True}

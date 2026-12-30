@@ -103,7 +103,7 @@ def merge_warnings(seen: list[str], texts: Iterable[str]) -> bool:
 
 def reported_ns(value: object) -> int | None:
     """A nanosecond count the harness reported, or None unless it is a non-negative number
-    below 2**63: it arrives on the harness's stdout, which the side's own code can write to."""
+    below 2**63. It is untrusted, as the texts of ``reported_texts`` are."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
     if isinstance(value, float) and not math.isfinite(value):

@@ -331,8 +331,9 @@ def _call_one(part: str) -> str | None:
 
 def _level_one(part: str, ctx: TermContext) -> str | None:
     """The levels of numeric and true/false variables written one way: ``yr::2002.0`` as
-    ``yr::2002``, and R's ``dTRUE`` as Python's ``d::True``. A true/false column of the data
-    goes by its own name, as in packages that use it as a number."""
+    ``yr::2002``, and both R's ``dTRUE`` and Python's ``d::True`` as ``d::TRUE``. The true level
+    of a true/false column of the data goes by the column's own name, as in packages that use
+    it as a number."""
     if part in ctx.names:
         return None
     if m := _FLAG.fullmatch(part):

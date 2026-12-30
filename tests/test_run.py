@@ -136,7 +136,6 @@ def test_a_failing_side_leaves_the_other_to_run_alone(tmp_path: Path, monkeypatc
     assert isinstance(b["log_tail"], str)
     assert "side_b_errored" in large["outcomes"]
     assert large["speed"] is None and large["alignment"] is None and large["agreement"] is None
-    # A's first call ran even though B failed first (B starts first with rng seed 0)
     assert len(a["first_call_ns"]) == 1
     assert len(large["extracts"]["a"]["result"]["rows"]) == 3
     assert large["extracts"]["b"] is None
@@ -217,7 +216,7 @@ def test_stage_split(tmp_path: Path) -> None:
     assert rec_moved == rec_split
     _rename(split / "raw-away", raw)
     # the stage files hold paths relative to the output directory (job files for the
-    # harness, under work/, are not stage files)
+    # harness, under job/, are not stage files)
     for path in [*raw.glob("*.json"), *raw.glob("s*/execute.json")]:
         text = path.read_text(encoding="utf-8")
         assert str(split) not in text and split.as_posix() not in text, path
@@ -393,8 +392,8 @@ def test_scrub_before_truncating(tmp_path: Path) -> None:
 def test_crash_output_cut_upstream_leaks_no_user_name(tmp_path: Path) -> None:
     """The worker keeps the end of stderr; a home path across that cut must not leave a
     fragment of the user name in the record (the scrubber cannot see a fragment). The cut
-    keeps the user name and the four characters before it, so the record's own 4 KB cut
-    (which drops a few more characters) cannot hide a leak by chance."""
+    keeps the user name and the five characters before it, so the record's own cut (which
+    drops a few more characters) cannot hide a leak by chance."""
     crash = """
 import os
 home = os.path.expanduser("~")
@@ -499,7 +498,6 @@ def test_classify_worker_failures() -> None:
     status, err = _classify(WorkerError("call", "unsupported", "a function"), "call")
     assert status == "unsupported" and err["kind"] == "unsupported"
     assert _classify(WorkerError("call", "exception", "boom"), "call")[0] == "call_error"
-    assert _classify(WorkerError("protocol", None, "bad n"), "call")[0] == "call_error"
     status, err = _classify(WorkerTimeout("call timed out after 3 s"), "call")
     assert (status, err["kind"], err["phase"]) == ("timeout", "timeout", "call")
     status, err = _classify(WorkerCrashed("worker exited (code 3)", "tail"), "load")

@@ -4,12 +4,13 @@ Each stage reads only ``raw/``, so the stages can run in separate processes or o
 separate machines. The layout of a run's ``out_dir``::
 
     raw/
-      run.json             run identity: id, start, trigger, integrity, sandbox, version
+      run.json             run identity: id, start, trigger, integrity, sandbox, version and
+                           idempotency key
       submission.json      the normalised submission
       envs.json            per side: install status, error and log tail, threads and, once
                            installed, manifest, as-of date and launch
       install-<side>.log   installer output
-      execute.json         machine, start and finish, limits, speed settings, size dirs
+      execute.json         machine, finish time, limits, size dirs
       numba-cache/<side>/  NUMBA_CACHE_DIR, during execution only
       logs/                one log per process: s<size>-<side>-p<pair>.log
       s<size>/
@@ -21,9 +22,9 @@ separate machines. The layout of a run's ``out_dir``::
     record.json
     envs/<hash>.json
 
-Paths in the stage files are relative to ``out_dir``, with POSIX separators. Error
-messages, log tails and stop errors pass through a ``Scrubber``, which hides local paths
-(see there), before they are cut to length. A launch is stored as its difference from
+Output paths in the stage files are relative to ``out_dir``, with POSIX separators. Error
+messages, warnings and log tails pass through a ``Scrubber``, which hides local paths (see
+there), before they are cut to length. A launch is stored as its difference from
 the installing process's environment, never as a full copy (which could hold secrets).
 
 **What a side wrote** is read only after its process has ended, and never through a link

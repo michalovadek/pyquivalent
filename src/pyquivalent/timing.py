@@ -62,7 +62,8 @@ T975 = (
 
 
 def calibrate_k(per_call_ns: int, resolution_ns: int, min_sample_ns: int, factor: int) -> int:
-    """Calls per sample so that a sample lasts ``max(min_sample_ns, factor x resolution)``."""
+    """Calls per sample, at most ``K_CAP``, so that a sample lasts at least
+    ``max(min_sample_ns, factor x resolution)``."""
     target = max(min_sample_ns, factor * resolution_ns)
     k = -(-target // max(per_call_ns, 1))  # integer ceiling
     return min(max(1, k), K_CAP)
@@ -113,7 +114,7 @@ def _tag(side: Side) -> Generator[None]:
 
 @dataclass
 class _SideLog:
-    """Everything one side reports, across pairs."""
+    """One side's batch sizes and warm samples, across pairs."""
 
     ks: list[int] = field(default_factory=list)
     per_call_ns: list[float] = field(default_factory=list)
@@ -135,7 +136,7 @@ class _PairSide:
     worker: Worker
     ready: Ready | None = None
     first_ns: int = 0
-    first_s: float = 0.0  # engine-side duration, without the pause
+    first_s: float = 0.0  # engine-side duration
     warm_ns: list[int] = field(default_factory=list)
     warm_s: list[float] = field(default_factory=list)
     k: int = 1

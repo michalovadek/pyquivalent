@@ -25,7 +25,7 @@ def run(data):
     return pd.DataFrame({"term": ["(Intercept)", "x1", "x2"], "estimate": beta})
 """
 
-# LSTSQ, with the table built by extract(): run() returns the bare coefficients.
+# LSTSQ, with the table built by extract(): run() returns what lstsq returns.
 LSTSQ_EXTRACT = """
 import numpy as np
 import pandas as pd

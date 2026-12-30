@@ -1,4 +1,4 @@
-"""The command-line tool: run, validate, compare and data."""
+"""The command-line tool: run, validate and compare."""
 
 from __future__ import annotations
 
@@ -289,7 +289,7 @@ def test_cli_stage_execute_needs_install_first(valid: Path, tmp_path: Path, caps
 
 
 def _raw_for(valid: Path, out: Path, sandbox: str = "none") -> None:
-    """A raw/ as the install stage leaves it, for the submission in ``valid``."""
+    """The files of a raw/ that a later stage checks first, for the submission in ``valid``."""
     from pyquivalent.submission import load_submission
 
     raw = out / "raw"

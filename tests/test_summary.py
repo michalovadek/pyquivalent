@@ -339,7 +339,7 @@ PITFALLS: dict[str, list[dict]] = {
         }
     ],
     "a bootstrap": [_size(FIT, _fit(se=[0.0322, 0.0326, 0.0333]), stochastic=True)],
-    "outputs that vary, warnings, changed data and a slow extract": [
+    "outputs that vary, warnings and a slow extract": [
         _size(
             FIT,
             FIT,
@@ -459,7 +459,7 @@ def test_percentages_are_rounded_up(digits, text) -> None:
 
 
 def test_digits_never_read_negative_zero() -> None:
-    # a difference just above the scale gives digits a hair below 0 (seen on NIST Filip)
+    # a difference just above the larger value gives digits a hair below 0 (seen on NIST Filip)
     assert [_digits(d) for d in (-0.03, -0.2, 14.56, -INF)] == ["0.0", "-0.2", "14.6", "-Inf"]
 
 

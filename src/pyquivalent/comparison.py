@@ -1,11 +1,9 @@
 """The compare stage: build the record from ``raw/`` alone (see ``raw`` for the layout).
 
-For each size it reads the data, the input echoes and the first outputs, then computes
-the input check, the alignment and agreement, self-agreement, the outcomes and the
-extracts. It writes
+For each size it reads the data, the input echoes and the outputs, then computes the input
+check, the alignment and agreement, self-agreement, the outcomes and the extracts. It writes
 ``out_dir/record.json`` and ``out_dir/envs/<hash>.json``. Comparing the same ``raw/`` again
-gives the same record, apart from ``run.compared_at`` (and ``run.compare_version``, the
-version comparing).
+gives the same record, apart from ``run.compared_at`` and ``run.compare_version``.
 
 **Self-agreement** of a side: within a process, each variant (an output that differed
 from that process's first) against its first output; across processes, each process's

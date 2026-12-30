@@ -429,8 +429,6 @@ def test_build_uses_rig_when_there_is_no_default_r(fake_r, monkeypatch):
     ],
 )  # fmt: skip
 def test_rhome_points_a_macos_rscript_at_its_own_r(monkeypatch, rscript, rhome):
-    # On Unix Rscript starts <RHOME>/bin/R, RHOME defaulting to the R home compiled into
-    # it; for CRAN's macOS framework that is Versions/Current, whichever version it holds
     from pyquivalent.envs import r_env
 
     monkeypatch.setattr(r_env.sys, "platform", "darwin")

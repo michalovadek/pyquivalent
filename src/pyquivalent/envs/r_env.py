@@ -5,7 +5,7 @@ running from a separate tools library (``cache/r-tools/<R x.y>``, bootstrapped f
 pak's own repository). Packages come from Posit Package Manager: ``PPM@latest``, or a
 dated snapshot for an as-of date, resolved by ``pak::repo_resolve``.
 
-The side runs with a full copy of the environment, minus ``R_LIBS``, plus:
+The side runs with a full copy of the environment, minus ``R_LIBS`` and ``RHOME``, plus:
 
 - ``R_LIBS_USER`` = the side library;
 - ``R_LIBS_SITE`` = R's own system library. R ignores an empty value (it falls back
@@ -435,7 +435,6 @@ def build(
         resolved_r_fallback=fallback,
         repos=info.get("repos"),
         as_of=as_of,
-        threads=threads,
     )
     return Environment(launch, manifest=m, as_of=m["as_of"])
 
@@ -506,7 +505,6 @@ def _build_confined(
         resolved_r_fallback=fallback,
         repos=repos,
         as_of=as_of,
-        threads=threads,
     )
     return Environment(launch, manifest=m, as_of=m["as_of"])
 
@@ -535,6 +533,5 @@ def unmanaged(side: Side, *, threads: int, log: Path) -> Environment:
         implementation="R",
         packages=_packages(desc),
         requested=sorted({*side.packages, *side.inferred}),
-        threads=threads,
     )
     return Environment(launch, manifest=m, as_of=None)

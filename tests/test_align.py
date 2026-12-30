@@ -43,7 +43,7 @@ def column_maps(rep: AlignmentReport) -> set[tuple[str, str, str]]:
 
 
 # --------------------------------------------------------------------------
-# Constants
+# Normalised names
 
 
 def test_normalize_name():
@@ -392,7 +392,7 @@ def test_a_vector_takes_the_names_of_the_other_sides_only_columns():
     _, t = one(fr({"name": ["(Intercept)", "x"], "value": [1.0, 2.0]}),
                fr({"feature": ["const", "x"], "coef": [1.0, 2.0]}))  # fmt: skip
     assert t.keys == ["feature"] and len(t.key_values) == 2
-    # two candidates, or a name on both sides: no guess
+    # two candidates, or a column with a name of its own: no guess
     _, t = one(vector, fr({"term": ["x", "z"], "estimate": [1.0, 2.0], "std_error": [0.1, 0.2]}))
     assert t.value_columns == [] and t.only_a_columns == ["value"]
     _, t = one(fr({"term": ["x"], "beta": [1.0]}), fr({"term": ["x"], "estimate": [1.0]}))
@@ -466,6 +466,9 @@ def test_float_key_tolerance():
     _, t = one(a3, b)
     assert t.keys == [] and t.aligned_by_position
     assert t.value_columns == ["x", "y"]
+    # Whole numbers are matched exactly, however long (R holds large ids as doubles).
+    ids = fr({"x": [12345678901.0, 12345678902.0], "y": [1.0, 2.0]})
+    assert one(ids, ids, spec=spec)[1].outcomes == []
     # Keys on one side that are equal to 10 digits are not unique.
     a = fr({"x": [1.0, 1.0000000000000002], "y": [1.0, 2.0]})
     assert "keys_not_unique" in one(a, a, spec=spec)[1].outcomes

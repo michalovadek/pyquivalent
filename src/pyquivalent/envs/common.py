@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import config
-from ..errors import InfraError as InfraError  # re-exported: defined there for data.py
+from ..errors import InfraError as InfraError  # re-exported
 from ..safetail import safe_tail
 from ..sandbox import Sandbox
 from ..worker import (
@@ -140,8 +140,8 @@ _NETWORK = re.compile(
     ),
     re.IGNORECASE,
 )
-# Signs of a user-caused failure. They win over everything below: a missing repository or
-# commit, a 4xx answer, an unsolvable request or a failed build is not an outage.
+# Signs of a user-caused failure. They win over the signs of a network problem: a missing
+# repository or commit, a 4xx answer, an unsolvable request or a failed build is not an outage.
 _USER_ERROR = re.compile(
     "|".join(
         [
@@ -212,7 +212,6 @@ def manifest(
     implementation: Any,
     packages: list[dict],
     requested: list[str],
-    threads: int,
     resolved_python: str | None = None,
     repos: str | None = None,
     as_of: date | None = None,
@@ -243,7 +242,7 @@ class Confinement:
     that installs into, starts or inspects the side's environment runs as a unit of
     ``side`` (``Sandbox.command``), never as the runner. An installing unit keeps the
     network and may write the side's ``envs``, ``uv-cache`` and ``home``; an inspecting
-    unit has no network and may write ``home`` and ``uv-cache``."""
+    unit has no network and may write ``home`` and, to run uv, ``uv-cache``."""
 
     sandbox: Sandbox
     side: str
@@ -313,7 +312,7 @@ def describe_env(
     launch: Launch, timeout_s: float = 300, *, confine: Confinement | None = None
 ) -> dict:
     """Run the harness ``describe`` in the environment (in an inspecting unit of the side
-    when ``confine`` is given); a crash is an InstallError."""
+    when ``confine`` is given); a crash is an InstallError, a timeout an InfraError."""
     if confine is None:
         with tempfile.TemporaryDirectory(prefix="pyq-describe-") as tmp:
             return _describe(launch, Path(tmp) / "describe.json", timeout_s, {})

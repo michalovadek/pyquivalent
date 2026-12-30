@@ -82,7 +82,7 @@ def test_is_pinned():
 
 
 def test_a_side_with_no_package_is_not_pinned() -> None:
-    # nothing dates its environment: it takes R's or numpy's latest release
+    # nothing dates its environment, so it takes the latest releases
     bare = parse_submission(
         raw(
             a={"language": "r", "code": "function(data) coef(lm(y ~ x1, data))"},

@@ -276,7 +276,6 @@ def build(
         resolved_python=python,
         repos=index,
         as_of=as_of,
-        threads=threads,
     )
     return Environment(launch, manifest=m, as_of=m["as_of"])
 
@@ -347,7 +346,6 @@ def _build_confined(
         resolved_python=python,
         repos=index,
         as_of=as_of,
-        threads=threads,
     )
     return Environment(launch, manifest=m, as_of=m["as_of"])
 
@@ -380,6 +378,5 @@ def unmanaged(side: Side, *, threads: int, log: Path) -> Environment:
         implementation=desc.get("implementation"),
         packages=pkgs,
         requested=sorted({*side.packages, *side.inferred}),
-        threads=threads,
     )
     return Environment(launch, manifest=m, as_of=None)
