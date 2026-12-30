@@ -8,15 +8,14 @@ what both sides ran in, down to package versions, the BLAS library and the CPU. 
 implementations can be in R and Python, both in R or both in Python. They can also be one
 package under two settings, such as one thread against four.
 
-A record states, for example, that the estimated coefficients agree to at least 14.2
-digits or that B takes 2.02 times as long per call as A (95% interval 1.95–2.09). Digits
-are the negative base-10 logarithm of the relative difference between two values. A
-relative difference of about 6 parts in 10¹⁵ gives 14.2 digits.
+It prints the largest difference between the two outputs as a percentage and the time each
+side takes per call. It also lists the values that differ most and any that only one side
+returned.
 
 ## Install
 
 pyquivalent needs [uv](https://docs.astral.sh/uv/) on `PATH` and, for R sides, an
-installed R. Nothing is on PyPI yet, so install the command-line tool from GitHub.
+installed R. The command-line tool installs from GitHub.
 
 ```sh
 uv tool install git+https://github.com/michalovadek/pyquivalent
@@ -25,8 +24,8 @@ uv tool install git+https://github.com/michalovadek/pyquivalent
 ## Example
 
 The file below fits the same two-way fixed-effects regression with fixest in R and with
-pyfixest in Python. Only the estimation call is timed. The `extract` functions turn each
-fitted model into a table after the timed calls.
+pyfixest in Python. The speed comparison covers only the estimation call. The `extract`
+functions turn each fitted model into a table after the timed calls.
 
 ```toml
 title = "fixest vs pyfixest"
@@ -64,25 +63,36 @@ seed = 1
 preset = "statistics"
 ```
 
-Running it builds both environments the first time, which takes a few minutes.
-pyquivalent then prints a summary for each data size and writes the full record to
-`record.json` in the output directory.
+Save the file as `fixest.toml` and run it. The first run on a given day takes a few minutes,
+because pyquivalent builds both environments. It then prints a summary and writes the full
+record to `record.json` in the output directory.
 
 ```sh
-pyquivalent run examples/fixest_vs_pyfixest.toml --out pyq-runs/fixest
+pyquivalent run fixest.toml --out pyq-runs/fixest
 ```
 
 ```text
-size 100000
-  input check     matched
-  agreement       min 14.2 digits (estimate, term = x2)
-  min by column   estimate 14.2, std_error 15.3
-  estimates       max |A - B| / max(SE_A, SE_B) = 1.54e-12
-  speed           B/A 2.198 [1.872, 2.581] A faster
-  extract         A 1.4 ms, 5% of a call; B 3.74 ms, 6% of a call (not part of the speed ratio)
-  self-agreement  A no variation (3 processes); B no variation (3 processes)
-  outcomes        none
+fixest vs pyfixest
+A  R 4.4.3, 20 threads: fixest 0.14.2
+B  Python 3.13.18 (CPython), 20 threads: pandas 3.1.2, pyfixest 0.70.1
+
+                                  median time per call ± IQR/2
+       size   differ by at most   A (R)           B (Python)       values compared
+     10,000   0.000001%           16.0 ± 1.1 ms   17.5 ± 3.0 ms    4 of 4
+    100,000   0.000001%           27.1 ± 4.7 ms   59.1 ± 10.8 ms   4 of 4
+
+Most differing values
+       size                      A             B            digits of agreement (at most 16)
+    100,000   estimate of x2    -0.4998045    -0.4998045    ██████████████░░  14.2
+    100,000   estimate of x1     0.9978195     0.9978195    ██████████████░░  14.3
+     10,000   std_error of x1    0.01044046    0.01044046   ███████████████░  14.6
+     10,000   estimate of x1     0.98913       0.98913      ███████████████░  14.7
+     10,000   std_error of x2    0.01038897    0.01038897   ███████████████░  14.7
 ```
+
+The two outputs differ by less than 0.000001%, the smallest percentage the table shows. The
+bars show digits of agreement, the negative base-10 logarithm of the relative difference
+between two values. A relative difference of about 6 parts in 10¹⁵ gives 14.2 digits.
 
 Three more comparisons are in [`examples/`](examples/). Another twenty, each with a header
 that states what it is expected to show, are in [`examples/candidates/`](examples/candidates/).

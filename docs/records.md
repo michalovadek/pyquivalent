@@ -10,96 +10,107 @@ measurements the record was built from, including the sides' logs and outputs.
 
 The summary below comes from
 [`examples/fixest_vs_pyfixest.toml`](../examples/fixest_vs_pyfixest.toml), run on Windows
-with R 4.4.3 on 16 December 2026, at a size of 10,000 rows.
+with R 4.4.3 on 16 December 2026.
 
 ```text
-pyquivalent: fixest vs pyfixest
-run 20261216T200301Z-97598c (local)
-
-size 10000
-  input check     matched
-  agreement       min 14.6 digits (std_error, term = x1)
-  min by column   estimate 14.7, std_error 14.6
-  estimates       max |A - B| / max(SE_A, SE_B) = 2.02e-13
-  speed           B/A 1.108 [1.042, 1.179] A faster
-  extract         A 1.36 ms, 8% of a call; B 1.18 ms, 7% of a call (not part of the speed ratio)
-  self-agreement  A no variation (3 processes); B no variation (3 processes)
-  outcomes        none
-
+fixest vs pyfixest
 A  R 4.4.3, 20 threads: fixest 0.14.2
 B  Python 3.13.18 (CPython), 20 threads: pandas 3.1.2, pyfixest 0.70.1
+
+                                  median time per call ± IQR/2
+       size   differ by at most   A (R)           B (Python)       values compared
+     10,000   0.000001%           16.0 ± 1.1 ms   17.5 ± 3.0 ms    4 of 4
+    100,000   0.000001%           27.1 ± 4.7 ms   59.1 ± 10.8 ms   4 of 4
+
+Most differing values
+       size                      A             B            digits of agreement (at most 16)
+    100,000   estimate of x2    -0.4998045    -0.4998045    ██████████████░░  14.2
+    100,000   estimate of x1     0.9978195     0.9978195    ██████████████░░  14.3
+     10,000   std_error of x1    0.01044046    0.01044046   ███████████████░  14.6
+     10,000   estimate of x1     0.98913       0.98913      ███████████████░  14.7
+     10,000   std_error of x2    0.01038897    0.01038897   ███████████████░  14.7
 ```
 
-Each size gets a block of lines. The last two lines give each side's language and version,
-its number of threads and the versions of the packages it asked for or loaded.
+The first lines name the comparison and give each side's language, version, threads and
+packages. The table has one row per size. The list below it covers all sizes.
 
-`input check` says whether both sides received exactly the source data. Each side reports
-back the data it loaded. pyquivalent compares that report with the source on the number of
-rows, which columns exist and in what order, and each column's type, missing values,
-category labels and a checksum of its values. An integer column that a side loaded as
-decimal numbers with the same values does not count as a difference.
+### Differences
 
-### Digits of agreement
+`differ by at most` is the largest relative difference between two numbers a and b, defined
+as |a − b| / max(|a|, |b|, 10⁻⁸ s) and shown as a percentage. Here s is the root mean square
+of all finite values compared of that kind, such as all estimates, from both sides. The term
+10⁻⁸ s keeps values that are nearly zero, compared with the others, from showing large
+differences. The percentage is rounded up to two significant digits and never shown below
+0.000001%. It leaves out p-values, because two p-values close to zero can differ by a large
+factor without consequence. P-values are recognised by their usual names, such as `p_value`,
+`p.value`, `Pr(>|t|)` or `P>|z|`. A note gives their largest difference, with p-values below
+10⁻¹⁵ counted as 10⁻¹⁵.
 
-Agreement between two values a and b is measured in digits,
-−log10(|a − b| / max(|a|, |b|, 10⁻⁸ s)). Here s is the root mean square of the column's
-finite values on both sides. The term 10⁻⁸ s keeps values that are near zero, compared with
-the rest of their column, from losing digits to differences that are negligible on the
-column's scale. Equal values count as 16 digits, which is also the most any pair can count.
-A relative difference of 10⁻¹⁰ gives 10 digits; values of equal size and opposite sign give
-the fewest possible, −log10 2 or about −0.3. Only pairs of finite values have digits. A
-value missing on one side only, or infinities that differ, cannot be compared and are
-counted separately.
+`0 (identical)` means that everything either side returned was compared and is equal. `0%`
+means that the numbers compared are equal but something else differs or has no counterpart.
+`text or p-values only` stands there when no other values could be compared. A number against
+an infinity shows as `Inf`, as do two infinities of opposite sign. The formula is undefined
+for these pairs, which pyquivalent counts as infinitely different. Two values that are
+missing, or the same infinity, count as equal.
 
-The `agreement` line gives the record's *headline*, the fewest digits over all cells of the
-`estimate` and `std_error` columns. When the output has neither column, the headline is the
-fewest digits over all compared numeric columns instead. P-values are compared too, after
-clipping to the range 10⁻¹⁵ to 1, but they never enter the headline. The brackets name the
-column and the row where the fewest digits were found. A row is named by its key columns
-(`term = x1`), or by its position, counted from 0, when rows were paired by position. When
-some cells of the headline's columns had no digits, the line says how many cells the
-minimum covers and how many could not be compared. `min by column` gives the fewest digits
-in each of the headline's columns.
+`Most differing values` lists the five largest differences between numbers, p-values left
+out, with both values to seven significant digits. Infinite differences of one kind share a
+line. The bar shows the *digits of agreement*, −log10 of the relative difference. A relative
+difference of 10⁻¹⁰ gives 10 digits. Equal values count as 16 digits, the most any pair can
+have. Values of equal size and opposite sign have about −0.3 digits and an infinite
+difference has −Inf.
 
-The `estimates` line appears when both sides have `estimate` and `std_error` columns. For
-each row where both values are finite on both sides and the standard errors are positive,
-it divides the absolute difference between the two estimates by the larger of the two
-standard errors. The line reports the largest of these ratios. For NIST datasets,
-`certified` gives each side's agreement with NIST's certified values, in the same form as
-`agreement`.
+### Values without a counterpart
 
-### Speed
+`values compared` counts the values that have a counterpart on the other side, out of those
+returned. When one side returned more values than the other, the larger number is the total.
 
-Speed is measured on fresh processes, started in pairs of one process per side. After a
-few discarded warm-up calls, each pair runs rounds in which both sides run one batch of
-calls, in random order. The number of calls in a batch is set from the first call's time so
-that a batch lasts at least 10 ms, with at most 10,000 calls and fewer when the copies of
-the data would exceed 512 MB. Each call receives its own copy of the data, made before the
-batch is timed. A round's ratio is B's time per call divided by A's, so a ratio above 1
-means B took longer.
+A value cannot be compared when it is missing on one side, when only one side returned it or
+when it is a number on one side and text on the other. `! Not comparable` lists up to five
+such cases with the reason. In the example below, side B returned its standard errors as
+`robust_se`, a name that pyquivalent does not map to `std_error`.
 
-`speed` reports exp of the mean, over the pairs, of each pair's mean log ratio, so every
-pair weighs the same. The 95% interval is a Student t-interval on those pair means, with
-one degree of freedom fewer than there are pairs. It therefore reflects differences between
-processes as well as within them. The reading after the interval is "A faster" when the
-whole interval lies above 1, "B faster" when it lies below 1 and "indistinguishable"
-otherwise. By default three pairs run, each until its interval is narrow enough or its
-share of the time budget is spent. With `--quick`, one pair runs three rounds after one
-warm-up call. Its interval comes from those rounds, widened by an allowance of 0.03 on the
-log scale for differences between processes, and the line ends in `[single process]`.
-`extract` gives each side's `extract` time and its share of one call's time. The speed
-ratio leaves that time out.
+```text
+       size   differ by at most   values compared
+!     1,000   0%                  3 of 6
 
-### Self-agreement, warnings and outcomes
+! Not comparable
+      1,000   std_error   only returned by A
+      1,000   robust_se   only returned by B
+```
 
-`self-agreement` says whether each side's outputs were bit-identical across its batches and
-processes. Within a process, the last output of every batch is compared with the process's
-first output. Across processes, each process's first output is compared with the first
-process's. When an output differed, the line gives the fewest digits found in these
-comparisons, over at most three differing outputs saved per process. `sides` appears when a
-side did not run normally and gives its status and error. `warnings` gives the first
-warning each side raised during its calls and `extract`, and how many more there were.
-`outcomes` lists the structural facts described below.
+A `!` in the table marks a size with such values, a failed side or input data that differed
+between the sides. `not compared` replaces the percentage when no value could be compared.
+
+### Time per call
+
+The table gives each side's median time per call over the timed rounds, plus or minus half
+the interquartile range.
+
+Times are measured on fresh processes, started in pairs of one per side. After a few warm-up
+calls, a pair runs rounds in which each side runs one batch of calls, in random order. The
+median warm-up call sets the number of calls in a batch, so that a batch lasts at least 10
+ms. A batch holds at most 10,000 calls, or fewer when the copies of the data would exceed 512
+MiB. Each call receives its own copy of the data, made before the batch is timed.
+
+By default three pairs run. Each stops once the relative speed of the two sides is settled to
+about 2%, or when its share of the time is spent. Both sides together have 600 seconds per
+size. Only one pair runs with `--quick`, which stops after three rounds, or when a first call
+takes more than 30 seconds.
+
+### Notes
+
+Notes under a row report anything else that bears on it.
+
+- P-values that differ by more than the percentage above, and text that differs.
+- The largest difference between two estimates in standard errors, |a − b| / max(SE_A, SE_B),
+  when an estimate differs most and agrees to fewer than four digits.
+- How many values are missing or infinite on both sides.
+- Input data that differed between the sides.
+- Values paired in order, or the reason why values could not be matched.
+- Outputs of one side that changed between repeated calls.
+- Errors, warnings, a changed input and an `extract` slower than the call.
+- Random draws, for a side marked `stochastic`.
 
 ## The record
 
@@ -120,19 +131,18 @@ can no longer be read the same way. The top-level keys are listed below.
 |---|---|
 | `data` | The source, recipe, seed and a fingerprint of the data. |
 | `input_check` | Whether each side received exactly the source data, and each difference. |
-| `alignment` | Each table's key and value columns, every renamed column and term, and the rows and columns found on one side only. |
-| `agreement` | For each column, the fewest digits and the row where they occur, the 10th, 50th and 90th percentiles of the digits, and counts of identical, missing and infinite cells; the headline; the largest estimate difference in standard errors. |
-| `certified` | For NIST datasets, each side against the certified values. |
-| `speed` | The ratio, its interval and reading, the raw samples and the timing settings. |
+| `alignment` | Each table's key and value columns, every renamed column and term, and the rows, columns and tables found on one side only. |
+| `agreement` | The fewest digits and where they occur (`headline`), the numbers of values returned, compared and equal (`values`), everything without a counterpart (`not_comparable`) and figures for each column (`tables`). These are the fewest digits, percentiles of the digits, counts of equal, missing and infinite cells and the largest estimate difference in standard errors. |
+| `speed` | Each side's time per call and `extract` time in every round, and the timing settings. |
 | `sides` | Each side's status and error, load, first-call and `extract` times, whether it changed its input, its warnings and its self-agreement. |
 | `outcomes` | The structural facts listed below. |
-| `extracts` | The rows with the fewest digits in each column, and each side's output up to 1,000 rows or 256 KB. |
+| `extracts` | The rows with the fewest digits in each column, and each side's output up to 1,000 rows or 256 KiB. |
 
 ### Outcomes
 
 Outcomes are structural facts about a size, such as data that differed between the sides or
-rows found on one side only. Each appears once, in the order of the tables below. The last
-four are informational.
+rows found on one side only. Each appears once. The last four in the table below are
+informational.
 
 | Outcome | Meaning |
 |---|---|
@@ -142,10 +152,10 @@ four are informational.
 | `timed_out` | A side ran out of time. |
 | `not_run` | A side did not run at this size, for example after timing out at a smaller one. |
 | `could_not_install` | A side's environment could not be built. |
-| `could_not_fetch_source`, `input_too_large`, `data_invalid` | The data could not be read, had more than 1,000,000 rows or exceeded the download limit, or was malformed. |
+| `could_not_fetch_source`, `input_too_large`, `data_invalid` | The data could not be read, was too large (over 1,000,000 rows or 100 MiB) or was malformed. |
 | `output_too_large`, `output_unreadable` | An output exceeded 50 MiB, or could not be read. |
 | the alignment outcomes | See the next table. |
-| `values_not_comparable` | Some cells of a compared numeric column were missing on one side only, or held infinities that differ. |
+| `values_not_comparable` | Some cells of a compared column were missing on one side only. |
 | `modified_input` | A side's function changed the data it was given. |
 | `extract_outweighs_call` | A side's `extract` took longer than one call. |
 | `warned` | A side raised warnings during its calls. |
@@ -157,17 +167,17 @@ The alignment outcomes say where the two outputs could not be lined up completel
 |---|---|
 | `table_missing` | A table exists on one side only. |
 | `declared_key_unused` | A column named in `keys` is in no table on either side. |
-| `ambiguous_columns` | Two columns on one side map to the same name. Neither is compared. |
-| `primary_column_missing` | `estimate` or `std_error` exists on one side only. |
+| `ambiguous_columns` | Two columns on one side map to the same name. Neither is compared, nor is the other side's column of that name. |
+| `different_columns` | Some columns exist on one side only. |
 | `empty_output`, `empty_output_a`, `empty_output_b` | A table has no rows on both sides, or on one. |
 | `key_ambiguous` | A key column is among the ambiguous columns. Nothing in the table is compared. |
-| `key_missing` | `keys` is set, and the table has none of them or has one on one side only. Nothing is compared. |
-| `column_types_differ` | A column holds numbers on one side and not on the other, or labels of different kinds. It is neither a key nor compared. |
+| `key_missing` | A table has none of the columns named in `keys`, or has one on one side only. Nothing is compared. |
+| `column_types_differ` | A column holds numbers on one side and not on the other, or dates on one side and datetimes on the other. It is neither a key nor compared. |
 | `no_common_keys` | There are no keys, but both sides have label columns. Nothing is compared. |
-| `cannot_align` | There are no keys, and the row counts differ. Nothing is compared. |
+| `cannot_align` | Without keys, the row counts differ. Nothing is compared. |
 | `aligned_by_position` | Rows were paired by position. |
 | `ambiguous_terms` | A term rule was skipped because it would not map labels one to one. |
-| `key_types_differ` | A key column holds text on one side and numbers on the other. No row can match. |
+| `key_types_differ` | A key column holds different types on the two sides, such as text and numbers. No row can match. |
 | `keys_not_unique` | Key values repeat on a side, or a numeric key matches several rows within its relative tolerance of 10⁻⁹. Nothing is compared. |
 | `different_rows` | Some rows exist on one side only. |
 | `no_rows_matched` | No row matched by key. Nothing is compared. |
@@ -178,27 +188,35 @@ The alignment outcomes say where the two outputs could not be lined up completel
 The record keeps local paths out. A package installed from a local directory or file is
 recorded with only that directory's or file's name; a CSV file or environment path keeps
 only its last component. URL credentials are hidden. Error messages, warnings and log tails
-have the home directory, the run directory and the cache replaced by `~`, `<out>` and
-`<cache>`. Other paths can still appear, such as R's install directory in an error message.
-So can anything in the sides' code and outputs, which the record keeps as given.
+have the home directory, the run directory, the cache and pyquivalent's own scripts replaced
+by `~`, `<out>`, `<cache>` and `<harness>`. Other paths can still appear, such as R's
+install directory in an error message. So can anything in the sides' code and outputs, which
+the record keeps as given.
 
 ### Reading a record in Python or R
 
+JSON has no infinity, so an infinite difference has the text `"-inf"` as its digits. `float()`
+and `as.numeric()` turn it into a number.
+
 ```python
 import json
+import statistics
 
 with open("pyq-runs/fixest/record.json", encoding="utf-8") as f:
     rec = json.load(f)
 
 for size in rec["sizes"]:
-    check = size["input_check"] or {}
-    head = (size["agreement"] or {}).get("headline") or {}
+    agreement = size["agreement"] or {}
+    values = agreement.get("values") or {}
+    head = agreement.get("headline") or {}
     speed = size["speed"] or {}
-    print(f"size {size['size']}: inputs matched {check.get('matched')}")
+    print(f"size {size['size']}: compared {values.get('compared')} values")
     print(f"  fewest digits {head.get('digits')} ({head.get('column')}, {head.get('key')})")
-    print(f"  speed B/A {speed.get('ratio')} {speed.get('ci95')}")
-    for table in (size["agreement"] or {}).get("tables", []):
-        for col in table["columns"]:  # worst is None for text columns
+    for side in "ab":
+        times = (speed.get(side) or {}).get("per_call_ns")
+        print(f"  {side}: {statistics.median(times) / 1e6:.3g} ms" if times else f"  {side}: -")
+    for table in agreement.get("tables", []):
+        for col in table["columns"]:  # worst is None where no pair has digits
             print(f"  {table['table']}.{col['column']}: {col['worst']} at {col['worst_key']}")
 ```
 
@@ -210,7 +228,8 @@ do.call(rbind, lapply(rec$sizes, function(s) data.frame(
   size = s$size,
   inputs_matched = or_na(s$input_check$matched),
   column = or_na(s$agreement$headline$column),
-  digits = or_na(s$agreement$headline$digits),
-  speed_ratio = or_na(s$speed$ratio)
+  digits = as.numeric(or_na(s$agreement$headline$digits)),
+  median_ms_a = median(as.numeric(s$speed$a$per_call_ns)) / 1e6,
+  median_ms_b = median(as.numeric(s$speed$b$per_call_ns)) / 1e6
 )))
 ```
