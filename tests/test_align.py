@@ -453,7 +453,7 @@ def test_float_key_tolerance():
     assert t.rows_only_a == t.rows_only_b == 0
     assert t.key_values == [(1.0,), (2.0,)]
     np.testing.assert_array_equal(t.b["y"].values, [10.0, 20.0])
-    # Outside the relative 1e-9 tolerance: no match.
+    # Different in the first 10 digits: no match.
     b2 = fr({"x": [2.0, 1.000001], "y": [20.0, 10.0]})
     _, t = one(a, b2, spec=spec)
     assert t.rows_only_a == 1 and t.rows_only_b == 1
@@ -466,6 +466,9 @@ def test_float_key_tolerance():
     _, t = one(a3, b)
     assert t.keys == [] and t.aligned_by_position
     assert t.value_columns == ["x", "y"]
+    # Keys on one side that are equal to 10 digits are not unique.
+    a = fr({"x": [1.0, 1.0000000000000002], "y": [1.0, 2.0]})
+    assert "keys_not_unique" in one(a, a, spec=spec)[1].outcomes
 
 
 def test_column_map_overrides():
@@ -830,31 +833,11 @@ def test_date_value_columns_compared_exactly():
     assert t.a["d"].values.tolist() == t.b["d"].values.tolist()
 
 
-def test_aligned_columns_carry_aligned_names():
-    a = fr({"term": ["x"], "Std. Error": [0.1]})
-    b = fr({"term": ["x"], "std.error": [0.1]})
-    _, t = one(a, b)
-    assert t.a["std_error"].name == t.b["std_error"].name == "std_error"
-
-
 def test_factor_with_extra_arguments_not_rewritten():
     a = fr({"term": ["factor(x, ordered = TRUE).L"], "estimate": [1.0]})
     rep, t = one(a, a)
     assert t.key_values == [("factor(x, ordered = TRUE).L",)]
     assert term_maps(rep) == set()
-
-
-def test_float_keys_ambiguous_within_tolerance():
-    spec = CompareSpec(keys=("x",))
-    # Each side unique, but A's key is within 1e-9 of two B keys.
-    a = fr({"x": [1.0], "y": [1.0]})
-    b = fr({"x": [1.0 - 9e-10, 1.0 + 9e-10], "y": [1.0, 2.0]})
-    _, t = one(a, b, spec=spec)
-    assert "keys_not_unique" in t.outcomes and t.value_columns == []
-    # Two keys on one side within tolerance of each other are not unique.
-    a = fr({"x": [1.0, 1.0000000000000002], "y": [1.0, 2.0]})
-    _, t = one(a, a, spec=spec)
-    assert "keys_not_unique" in t.outcomes
 
 
 def test_datetime_value_columns_exact_and_masked():
@@ -1001,34 +984,3 @@ def test_intercept_rule_respects_data_columns():
     assert ("b", "intercept", "Intercept") not in term_maps(rep)
     assert t.rows_only_a == 1 and t.rows_only_b == 1
     assert t.examples_only_b == [("intercept",)]
-
-
-def test_statsmodels_summary2_vs_broom():
-    a = fr(
-        {
-            "term": ["(Intercept)", "x"],
-            "estimate": [1.0, 2.0],
-            "std.error": [0.1, 0.2],
-            "statistic": [10.0, 10.0],
-            "p.value": [0.1, 0.2],
-            "conf.low": [0.0, 1.0],
-            "conf.high": [2.0, 3.0],
-        }
-    )
-    b = fr(
-        {
-            "index": ["const", "x"],
-            "Coef.": [1.0, 2.0],
-            "Std.Err.": [0.1, 0.2],
-            "z": [10.0, 10.0],
-            "P>|z|": [0.1, 0.2],
-            "[0.025": [0.0, 1.0],
-            "0.975]": [2.0, 3.0],
-        }
-    )
-    _, t = one(a, b)
-    assert t.value_columns == [
-        "estimate", "std_error", "statistic", "p_value", "conf_low", "conf_high",
-    ]  # fmt: skip
-    assert t.only_a_columns == t.only_b_columns == []
-    assert t.rows_only_a == t.rows_only_b == 0

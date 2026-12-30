@@ -7,7 +7,7 @@ import json
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -63,21 +63,9 @@ class Side:
     subject: str | None = None  # the package under test (a name); None: the first package
 
     def to_json(self) -> dict:
-        out = {
-            "language": self.language,
-            "code": self.code,
-            "packages": list(self.packages),
-            "inferred": list(self.inferred),
-            "threads": self.threads,
-            "frame": self.frame,
-            "python": self.python,
-            "r": self.r,
-            "environment": self.environment,
-            "stochastic": self.stochastic,
-            "seed": self.seed,
-        }
-        if self.subject is not None:  # only when set: other submissions keep their hash
-            out["subject"] = self.subject
+        out = {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(self).items()}
+        if self.subject is None:  # only when set: other submissions keep their hash
+            del out["subject"]
         return out
 
 
@@ -175,12 +163,7 @@ class Submission:
             "a": self.a.to_json(),
             "b": self.b.to_json(),
             "data": data,
-            "compare": {
-                "preset": c.preset,
-                "keys": None if c.keys is None else list(c.keys),
-                "column_map": {k: dict(v) for k, v in c.column_map.items()},
-                "order_matters": c.order_matters,
-            },
+            "compare": {**asdict(c), "keys": None if c.keys is None else list(c.keys)},
         }
 
     def public_json(self) -> dict:

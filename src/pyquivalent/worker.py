@@ -17,7 +17,6 @@ Python sides, ``frame`` (``"pandas"`` or ``"polars"``). The worker writes the co
 
 from __future__ import annotations
 
-import collections
 import contextlib
 import json
 import math
@@ -36,12 +35,12 @@ from typing import Any, Literal, NoReturn, cast
 from pyquivalent.config import BATCH_COPY_BYTES
 from pyquivalent.frame import r_literal
 from pyquivalent.harness import harness_path
-from pyquivalent.safetail import MARK, safe_tail
+from pyquivalent.safetail import safe_tail
 from pyquivalent.sandbox import Sandbox
 
 PREFIX = "@@PYQ@@ "
 LOG_CAP = 1_000_000
-STDERR_TAIL = 4096  # characters of stderr kept for crash messages (see _keep_stderr)
+STDERR_TAIL = 4096  # characters of stderr kept for crash messages
 _EOF = object()
 
 
@@ -65,7 +64,6 @@ class CallResult:
     wall_ns: int
     same_as_first: bool
     variant_dir: str | None
-    modified_input: bool | None
     extract_ns: int | None = None  # the code's extract(result), timed apart; None if none
     # warnings first raised in this call event (distinct texts), and whether the process
     # has dropped any for being over MAX_WARNINGS
@@ -114,8 +112,7 @@ def reported_ns(value: object) -> int | None:
 
 
 class WorkerError(Exception):
-    """An error the harness reported, in the phase ``load``, ``call``, ``extract`` or
-    ``protocol``."""
+    """An error the harness reported, in the phase ``load``, ``call`` or ``extract``."""
 
     def __init__(
         self,
@@ -371,11 +368,7 @@ class Worker:
         self._proc: subprocess.Popen[bytes] | None = None
         self._events: queue.Queue[Any] = queue.Queue()
         self._log: _Log | None = None
-        # The end of stderr, as whole lines (``_keep_stderr``).
-        self._stderr_lines: collections.deque[str] = collections.deque()
-        self._stderr_chars = 0
-        self._stderr_dropped = False
-        self._stderr_lock = threading.Lock()
+        self._stderr = ""  # the end of it, at most STDERR_TAIL characters
         self._threads: list[threading.Thread] = []
         self._job: Any = None
 
@@ -399,41 +392,16 @@ class Worker:
 
     def _read_stderr(self, stream: Any, log: _Log) -> None:
         try:
-            for raw in iter(stream.readline, b""):
-                line = raw.decode("utf-8", "replace")
-                self._keep_stderr(line)
-                log.write(line.rstrip("\r\n"))
+            for line in _lines(stream):
+                self._stderr = safe_tail(self._stderr + line, STDERR_TAIL - 1) + "\n"
+                log.write(line)
         except (ValueError, OSError):
             pass
-
-    def _keep_stderr(self, line: str) -> None:
-        """Keep the end of stderr, at most STDERR_TAIL characters, in whole lines.
-
-        Lines are dropped whole from the front, so the tail never begins inside a line (a
-        path cut there would leave a fragment, say the end of a user name, that later
-        scrubbing cannot recognise). A single line longer than the room is cut by
-        ``safe_tail``. Two characters are kept free for the "…" mark of dropped lines.
-        """
-        room = STDERR_TAIL - 2
-        with self._stderr_lock:
-            if len(line) > room:
-                body = line.rstrip("\r\n")
-                end = line[len(body) :]
-                line = safe_tail(body, room - len(end)) + end  # carries its own mark
-                self._stderr_lines.clear()
-                self._stderr_chars, self._stderr_dropped = 0, False
-            self._stderr_lines.append(line)
-            self._stderr_chars += len(line)
-            while self._stderr_chars > room:
-                self._stderr_chars -= len(self._stderr_lines.popleft())
-                self._stderr_dropped = True
 
     def _tail(self) -> str:
         for t in self._threads:
             t.join(timeout=0.5)
-        with self._stderr_lock:
-            body = "".join(self._stderr_lines)
-            return MARK + "\n" + body if self._stderr_dropped else body
+        return self._stderr
 
     def _next_event(self, timeout_s: float, what: str) -> dict:
         assert self._proc is not None
@@ -539,12 +507,10 @@ class Worker:
         """``n`` calls on fresh copies of the data, after a full garbage collection."""
         self._send({"cmd": "call", "n": n, "save": str(save) if save else ""})
         ev = self._expect(timeout_s, "call", "result")
-        mi = ev.get("modified_input")
         return CallResult(
             wall_ns=int(ev["wall_ns"]),
             same_as_first=bool(ev["same_as_first"]),
             variant_dir=ev.get("variant_dir"),
-            modified_input=None if mi is None else bool(mi),
             extract_ns=reported_ns(ev.get("extract_ns")),
             warnings=reported_texts(ev.get("warnings")),
             warnings_capped=ev.get("warnings_capped") is True,
@@ -558,16 +524,8 @@ class Worker:
             if self._proc.poll() is None:
                 with contextlib.suppress(WorkerCrashed):
                     self._send({"cmd": "exit"})
-                    deadline = time.monotonic() + 5
-                    while time.monotonic() < deadline:
-                        try:
-                            item = self._events.get(timeout=max(deadline - time.monotonic(), 0.01))
-                        except queue.Empty:
-                            break
-                        if item is _EOF:
-                            break
                     with contextlib.suppress(subprocess.TimeoutExpired):
-                        self._proc.wait(timeout=max(deadline - time.monotonic(), 0.01))
+                        self._proc.wait(timeout=5)
         finally:
             self._close()  # kills the tree
 

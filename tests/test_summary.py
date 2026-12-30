@@ -16,7 +16,6 @@ from typing import Any
 import numpy as np
 import pytest
 
-from pyquivalent import align as align_mod
 from pyquivalent.agreement import compare
 from pyquivalent.align import align
 from pyquivalent.frame import Column, Frame
@@ -91,7 +90,7 @@ def _size(
         size["agreement"] = agreement.to_json()
         size["extracts"] = {"worst_rows": worst_rows(rep, agreement)}
         outcomes = {"alignment": rep.outcomes, "agreement": agreement.outcomes(), **outcomes}
-    outcomes = {"input_matched": True, "modified": {}, **outcomes}
+    outcomes = {"input_matched": True, **outcomes}
     size["outcomes"] = size_outcomes(statuses=dict(zip("ab", status, strict=True)), **outcomes)
     return to_json_safe(size)
 
@@ -357,7 +356,6 @@ PITFALLS: dict[str, list[dict]] = {
                 },
                 "warnings": ["w" * 300],
                 "warnings_capped": True,
-                "modified_input": True,
             },
         )
     ],
@@ -441,9 +439,10 @@ def test_a_caller_can_ask_for_longer_lists() -> None:
 def test_every_alignment_outcome_shows() -> None:
     # by a note, or as an entry of the list of what could not be compared
     listed = {"different_columns", "different_rows", "table_missing", "column_types_differ"}
-    raised = set(
-        re.findall(r"``([a-z_]+)``(?=[^\n]*:)", align_mod.__doc__.split("Outcomes, per")[1])
-    )
+    docs = (Path(__file__).parents[1] / "docs" / "records.md").read_text(encoding="utf-8")
+    table = docs.split("The alignment outcomes say")[1].split("### ")[0]
+    raised = set(re.findall(r"^\| .*?\|", table, re.M))
+    raised = {name for cell in raised for name in re.findall(r"`(\w+)`", cell)}
     assert len(raised) > 15
     assert raised <= listed | set(OUTCOME_TEXT)
 

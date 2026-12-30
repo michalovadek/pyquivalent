@@ -110,7 +110,7 @@ Notes under a row report anything else that bears on it.
 - Input data that differed between the sides.
 - Values paired in order, or the reason why values could not be matched.
 - Outputs of one side that changed between repeated calls.
-- Errors, warnings, a changed input and an `extract` slower than the call.
+- Errors, warnings and an `extract` slower than the call.
 - Random draws, for a side marked `stochastic`.
 
 ## The record
@@ -124,7 +124,7 @@ can no longer be read the same way. The top-level keys are listed below.
 | `submission` | The comparison as pyquivalent read it, its id and a hash of its content. |
 | `run` | The run's id, start and finish times, what started it, its integrity level (whether the sides ran as separate operating-system users) and the version and time of the compare stage that built the record. |
 | `machine` | The operating system, CPU, cores and memory. |
-| `sides.a`, `sides.b` | Each side's language and version, code, requested, inferred and installed packages, environment and as-of date, BLAS and LAPACK, locale, threads and thread variables, timer resolution and install status. |
+| `sides.a`, `sides.b` | Each side's language and version, code, requested, inferred and installed packages, environment and as-of date, BLAS and LAPACK, locale, threads and install status. |
 | `sizes` | One entry per size, described below. |
 | `envs` | The hashes that name each side's file in `envs/`. |
 
@@ -133,16 +133,16 @@ can no longer be read the same way. The top-level keys are listed below.
 | `data` | The source, recipe, seed and a fingerprint of the data. |
 | `input_check` | Whether each side received exactly the source data, and each difference. |
 | `alignment` | Each table's key and value columns, every renamed column and term, and the rows, columns and tables found on one side only. |
-| `agreement` | The fewest digits and where they occur (`headline`), the numbers of values returned, compared and equal (`values`), everything without a counterpart (`not_comparable`) and figures for each column (`tables`). These are the fewest digits, percentiles of the digits, counts of equal, missing and infinite cells and the largest estimate difference in standard errors. |
+| `agreement` | The fewest digits and where they occur (`headline`), the numbers of values returned, compared and equal (`values`), everything without a counterpart (`not_comparable`) and figures for each column (`tables`). These are the fewest digits, counts of equal, missing and infinite cells and the largest estimate difference in standard errors. |
 | `speed` | Each side's time per call and `extract` time in every round, and the timing settings. |
-| `sides` | Each side's status and error, load, first-call and `extract` times, whether it changed its input, its warnings and its self-agreement. |
+| `sides` | Each side's status and error, load, first-call and `extract` times, its warnings and its self-agreement. |
 | `outcomes` | The structural facts listed below. |
 | `extracts` | The rows with the fewest digits in each column, and each side's output up to 1,000 rows or 256 KiB. |
 
 ### Outcomes
 
 Outcomes are structural facts about a size, such as data that differed between the sides or
-rows found on one side only. Each appears once. The last four in the table below are
+rows found on one side only. Each appears once. The last three in the table below are
 informational.
 
 | Outcome | Meaning |
@@ -157,7 +157,6 @@ informational.
 | `output_too_large`, `output_unreadable` | An output exceeded 50 MiB, or could not be read. |
 | the alignment outcomes | See the next table. |
 | `values_not_comparable` | Some cells of a compared column were missing on one side only. |
-| `modified_input` | A side's function changed the data it was given. |
 | `extract_outweighs_call` | A side's `extract` took longer than one call. |
 | `warned` | A side raised warnings during its calls. |
 | `stochastic_monte_carlo` | A side is marked `stochastic`. |
@@ -179,7 +178,7 @@ The alignment outcomes say where the two outputs could not be lined up completel
 | `aligned_by_position` | Rows were paired by position. |
 | `ambiguous_terms` | A term rule was skipped because it would not map labels one to one. |
 | `key_types_differ` | A key column holds different types on the two sides, such as text and numbers. No row can match. |
-| `keys_not_unique` | Key values repeat on a side, or a numeric key matches several rows within its relative tolerance of 10⁻⁹. Nothing is compared. |
+| `keys_not_unique` | Key values repeat on a side, where decimal numbers count as equal if they agree to 10 significant digits. Nothing is compared. |
 | `different_rows` | Some rows exist on one side only. |
 | `no_rows_matched` | No row matched by key. Nothing is compared. |
 | `order_differs` | With `order_matters`, the matched rows come in a different order. |

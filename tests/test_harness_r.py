@@ -130,7 +130,6 @@ def _call(p: Proc, n: int = 1, save: Path | None = None) -> dict:
 
 def _exit(p: Proc) -> None:
     p.send({"cmd": "exit"})
-    assert p.read_event() == {"event": "bye"}
     assert p.wait() == 0
 
 
@@ -240,7 +239,6 @@ def test_r_ready_and_call_roundtrip(procs, rscript, work) -> None:
         "extract_ns",
         "same_as_first",
         "variant_dir",
-        "modified_input",
         "warnings",
         "warnings_capped",
     }
@@ -248,7 +246,6 @@ def test_r_ready_and_call_roundtrip(procs, rscript, work) -> None:
     assert isinstance(ev["wall_ns"], int) and ev["wall_ns"] > 0
     assert ev["same_as_first"] is True
     assert ev["variant_dir"] is None
-    assert ev["modified_input"] is False
 
     tables = read_tables(save)
     assert list(tables) == ["result"]
@@ -264,7 +261,6 @@ def test_r_ready_and_call_roundtrip(procs, rscript, work) -> None:
     ev = _call(p, 2)
     assert ev["event"] == "result", ev
     assert ev["same_as_first"] is True
-    assert ev["modified_input"] is None
     _exit(p)
 
 
@@ -292,7 +288,6 @@ def test_r_input_echo_matches_source(procs, rscript, work) -> None:
     save = work / "out"
     ev = _call(p, 1, save)
     assert ev["event"] == "result", ev
-    assert ev["modified_input"] is False
     tables = read_tables(save)
     assert fingerprint(tables["data"]) == fingerprint(src)
     classes = tables["classes"]
@@ -362,14 +357,14 @@ def test_r_unicode_roundtrip(procs, rscript, work) -> None:
 
 def test_protocol_survives_user_printing_and_ends_at_eof(rscript, work) -> None:
     """User output never reaches the protocol channel; every protocol line is ASCII (a
-    non-ASCII message travels escaped); CRLF commands are read; EOF exits 0, no bye."""
+    non-ASCII message travels escaped); CRLF commands are read; EOF exits 0."""
     code = """
         for (i in 1:10000) cat("load cat", i, "\\n")
         print("load print")
         message("load message")
         writeLines("load writeLines")
         cat("load cat to stdout()\\n", file = stdout())
-        cat('@@PYQ@@ {"event": "bye"}\\n')
+        cat('@@PYQ@@ {"event": "forged"}\\n')
         writeLines('@@PYQ@@ {"event": "fake load"}')
         calls <- 0L
         function(data) {
@@ -409,7 +404,7 @@ def test_protocol_survives_user_printing_and_ends_at_eof(rscript, work) -> None:
         "load message",
         "load writeLines",
         "load cat to stdout()",
-        '@@PYQ@@ {"event": "bye"}',
+        '@@PYQ@@ {"event": "forged"}',
         '@@PYQ@@ {"event": "fake load"}',
         "call cat 10000",
         "call print",
@@ -602,28 +597,6 @@ def test_r_rownames_and_matrix(procs, rscript, work) -> None:
     _exit(p)
 
 
-def test_r_modified_input_detected(procs, rscript, work) -> None:
-    # Base R has no in-place modification, so this function reaches up the call stack and
-    # replaces the harness's copy (white-box: the harness keeps them in `copies`), standing
-    # in for by-reference changes such as data.table::set().
-    code = """
-        function(data) {
-          for (env in sys.frames()) if (exists("copies", envir = env, inherits = FALSE)) {
-            v <- get("copies", envir = env)
-            v[[1L]]$x1 <- 0
-            assign("copies", v, envir = env)
-          }
-          1
-        }
-    """
-    p, _ = _launch(procs, rscript, work, code)
-    _ready(p)
-    ev = _call(p)
-    assert ev["event"] == "result", ev
-    assert ev["modified_input"] is True
-    _exit(p)
-
-
 def test_r_stochastic_seeded(procs, rscript, work) -> None:
     # what the call drew, against the same draws after set.seed(42) in the same R
     code = (
@@ -700,34 +673,7 @@ def test_r_missing_data_is_a_load_error(procs, rscript, work) -> None:
     procs.append(p)
     ev = p.read_event()
     assert (ev["event"], ev["phase"]) == ("error", "load"), ev
-    assert "manifest.R" in ev["message"]
     assert p.wait() == 3
-
-
-def test_r_bad_command_keeps_serving(procs, rscript, work) -> None:
-    p, _ = _launch(procs, rscript, work, "function(data) 1.0\n")
-    _ready(p)
-    assert p.popen.stdin is not None
-    for line in ("this is not R (\n\n", 'list(cmd = "call", n = system("echo x"))\n'):
-        p.popen.stdin.write(line)  # not a list literal; an argument that is a call
-        p.popen.stdin.flush()
-        ev = p.read_event()
-        assert (ev["event"], ev["phase"]) == ("error", "protocol"), ev
-        assert ev["traceback"] is None
-    for bad in (
-        {"cmd": "dance"},
-        [1, 2],
-        {"cmd": "call", "n": 0},
-        {"cmd": "call", "n": 1.5},
-        {"cmd": "call", "n": True},
-        {"cmd": "call", "n": 1, "save": 3},
-    ):
-        p.send(bad)
-        ev = p.read_event()
-        assert (ev["event"], ev["phase"]) == ("error", "protocol"), (bad, ev)
-    p.send({"cmd": "call", "n": 1})  # save has a default
-    assert p.read_event()["event"] == "result"
-    _exit(p)
 
 
 # ---------------------------------------------------------------- bit-exactness and parity

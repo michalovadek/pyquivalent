@@ -538,7 +538,6 @@ Most differing values
               A's extract took longer than its call
               B's repeated outputs differ by at most 0.000001%, in 1 text value, with 2 values missing in one of them
               B warned: wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww... (others not kept)
-              B changed the data it was given
 
 
 === a call 1,000 times as long on B, timed once

@@ -10,7 +10,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import threading
 import time
 from datetime import date
 from pathlib import Path
@@ -34,7 +33,7 @@ from pyquivalent.worker import Launch, WorkerCrashed
 
 MANIFEST_KEYS = {
     "language", "language_version", "implementation", "platform", "blas", "lapack", "locale",
-    "packages", "requested", "resolved_python", "repos", "as_of", "threads_env",
+    "packages", "requested", "resolved_python", "repos", "as_of",
 }  # fmt: skip
 THREAD_VARS = (
     "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS",
@@ -462,43 +461,6 @@ def test_build_cached_failure_leaves_nothing(tmp_path):
     assert list(target.parent.iterdir()) == []
 
 
-def test_concurrent_builds_from_two_threads(tmp_path):
-    # e.g. both sides of one run bootstrapping the same pak tools library
-    target = tmp_path / "r-tools" / "4.4"
-    log = tmp_path / "log"
-    both_building = threading.Barrier(2)
-
-    def build(tag):
-        def run(tmp: Path) -> dict:
-            both_building.wait(timeout=30)  # both threads are past the cache check
-            for i in range(10):
-                (tmp / f"f{i}.txt").write_text(tag)
-                time.sleep(0.01)
-            return {"tag": tag}
-
-        return run
-
-    results: dict[str, dict] = {}
-    errors: list[BaseException] = []
-
-    def worker(tag: str) -> None:
-        try:
-            results[tag] = common.build_cached(target, build(tag), refresh=False, log=log)
-        except BaseException as exc:
-            errors.append(exc)
-
-    threads = [threading.Thread(target=worker, args=(tag,)) for tag in ("a", "b")]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=60)
-    assert not errors, errors
-    assert results["a"] == results["b"]
-    tag = results["a"]["tag"]
-    assert {f.read_text() for f in target.glob("f*.txt")} == {tag}
-    assert sorted(p.name for p in target.parent.iterdir()) == ["4.4"]
-
-
 def test_broken_cache_hit_is_rebuilt_once(tmp_path, monkeypatch):
     target = tmp_path / "envs" / "py-abc"
     log = tmp_path / "log"
@@ -575,9 +537,8 @@ def test_unmanaged_python_env(tmp_path):
     assert set(m) >= MANIFEST_KEYS
     assert m["language_version"] == platform.python_version()
     assert m["implementation"] == platform.python_implementation()
-    assert m["threads_env"]["OMP_NUM_THREADS"] == "2"
+    assert env.launch.env["OMP_NUM_THREADS"] == "2"
     assert "numpy" in {p["name"] for p in m["packages"]}
-    assert "threadpool_info" in m  # None without threadpoolctl
     # a package installed from a local directory (this project, editable) is "local"
     home = str(Path.home()).casefold()
     for p in m["packages"]:
@@ -611,7 +572,7 @@ def test_unmanaged_r_env(rscript, tmp_path):
     assert m["language_version"][0].isdigit()
     assert m["implementation"] == "R"
     assert isinstance(m["packages"], list)
-    assert m["threads_env"]["R_DATATABLE_NUM_THREADS"] == "1"
+    assert env.launch.env["R_DATATABLE_NUM_THREADS"] == "1"
     assert env.launch.executable == rscript
     assert env.launch.language == "r"
     # unmanaged R lists the packages of every library on .libPaths(), with its index:

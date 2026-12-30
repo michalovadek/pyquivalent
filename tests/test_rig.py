@@ -504,16 +504,6 @@ def test_add_timeout_is_an_infra_error(monkeypatch, tmp_path):
         rig.add(Path("rig"), "4.3.1", log=tmp_path / "log")
 
 
-def test_add_of_a_version_with_no_build_still_falls_back(fake_rig, monkeypatch, tmp_path):
-    def missing(exe, version, *, log):
-        raise rig.RigError("`rig add 3.6.3` failed (exit 1): Cannot find a download url")
-
-    monkeypatch.setattr(rig, "add", missing)
-    monkeypatch.setenv("PYQ_RIG_ADD", "1")
-    rscript, note = rig.locate("3.6.3", log=tmp_path / "log")
-    assert rscript is None and note is not None and "download url" in note
-
-
 def test_asking_to_add_without_rig_is_an_infra_error(monkeypatch, tmp_path):
     # PYQ_RIG_ADD=1 says this machine installs R versions (CI): no rig means it is broken
     from pyquivalent.envs.common import InfraError

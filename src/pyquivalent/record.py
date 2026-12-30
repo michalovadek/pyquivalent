@@ -26,7 +26,7 @@ as its own OS user, Linux; only with ``--sandbox systemd``, see ``run``) or
   that form, without the title and description);
   ``envs/<hash>.json`` is the published manifest (local package sources as
   ``"source": "local"`` plus ``basename``, ``requested`` refs as in the submission,
-  threadpoolctl library paths as file names, every string scrubbed), and ``<hash>`` and
+  every string scrubbed), and ``<hash>`` and
   ``envs.<x>`` are its hash.
 - ``sides.<x>.environment``: ``managed``, ``current`` or ``local`` (a path; its last
   component in ``environment_basename``, else null).
@@ -38,24 +38,18 @@ as its own OS user, Linux; only with ``--sandbox systemd``, see ``run``) or
   version the side wanted: that one or, with ``PYQ_RIG_ADD=1``, the R release at a pinned
   side's as-of date; null when neither applies) and ``sides.<x>.resolved_r_fallback`` (true when
   that version could not be had and the default R ran: ``language_version`` says which).
-- ``sides.<x>.threadpool_info`` (threadpoolctl's report, Python, else null).
 - ``sizes[].data``: for a CSV file, ``id`` is its basename; for a URL, the URL without
   credentials, with ``fetched_at`` and ``cache_hit``; both carry ``file_sha256``.
-- ``sizes[].input_check.<x>.conversions[]``: ``{column, kind: "int_to_float", from,
-  to}`` for each int32 column that side loaded as float64 (values still match).
 - ``sizes[].agreement``: ``{tables, headline, values, not_comparable, outcomes}``, defined in
   ``agreement``. ``headline`` is ``{digits, table, column, key}``, the fewest digits over
   every numeric column except p-values, or null when no pair of values there has digits.
   ``values`` is ``{compared, on_a, on_b, identical, missing_on_both, infinite_on_both}``.
   ``not_comparable[]`` is ``{kind, table, column, key, count, a, b}`` for everything that
   has no counterpart. In ``tables[].columns[]``, ``worst`` is the column's fewest digits,
-  ``cells`` its rows by class, ``not_comparable`` its cells missing on one side only,
-  ``mismatches`` a text column's cells that differ, and ``p10``, ``p50`` and ``p90`` cover
-  finite pairs.
-- ``sizes[].speed.protocol.batch_k_cap`` and ``.batch_k_capped`` (``{a, b}``: the most
-  data copies a batch may hold, and whether that lowered k). ``sizes[].speed.<x>`` holds
-  the warm samples only (``per_call_ns``, ``extract_ns``); each process's start-up, load and
-  first-call times are under ``sizes[].sides.<x>``.
+  ``cells`` its rows by class, ``not_comparable`` its cells missing on one side only and
+  ``mismatches`` a text column's cells that differ.
+- ``sizes[].speed.<x>`` holds the warm samples only (``per_call_ns``, ``extract_ns``); each
+  process's start-up, load and first-call times are under ``sizes[].sides.<x>``.
 - ``sizes[].data_error``: ``{kind, message}`` when the data could not be prepared, with
   ``kind`` one of ``could_not_fetch_source``, ``input_too_large`` or ``data_invalid``
   (it is also an outcome); otherwise null.
@@ -65,8 +59,9 @@ as its own OS user, Linux; only with ``--sandbox systemd``, see ``run``) or
   first call. ``speed.<x>.extract_ns`` holds the warm samples' times (one per sample
   event), and ``sizes[].sides.<x>.extract_outweighs_call`` is true when extract took
   longer than a call (outcome ``extract_outweighs_call``).
-- ``sizes[].sides.<x>.status``: one of ``STATUSES``; ``.error`` is ``{phase, kind, message,
-  traceback}``, or null.
+- ``sizes[].sides.<x>.status``: ``ok``, ``load_error``, ``call_error``, ``unsupported``,
+  ``timeout``, ``crashed``, ``install_failed`` or ``not_run``; ``.error`` is ``{phase, kind,
+  message, traceback}``, or null.
 - ``sizes[].sides.<x>.warnings``: the distinct warnings the side raised during its calls
   and ``extract`` at this size, in the order first seen, over every process: Python's as
   ``Category: message``, R's as the message. Only warnings the side's code let through
@@ -74,22 +69,15 @@ as its own OS user, Linux; only with ``--sandbox systemd``, see ``run``) or
   500 characters and scrubbed like error messages. ``warnings_capped`` is true when more
   were raised than are kept. Outcome ``warned``.
 - ``sizes[].sides.<x>.log_tail`` (the end of the failing process's log, scrubbed of
-  local paths) and ``sizes[].sides.<x>.not_run_reason``: one of ``NOT_RUN_REASONS``
-  (``timed_out_at_smaller_size``, ``data_error``, ``side_time_used``) when the status is
-  ``not_run``, else
-  null (``not_run_reason`` checks this).
-- ``sizes[].sides.<x>.self_agreement``: ``{varied, min_digits, mismatches, not_comparable,
-  variants, processes}``, defined in ``comparison``.
-- ``sizes[].input_check.differences[]``: ``{side, column, field, source, echo}``, where
-  ``source`` describes the source data and ``echo`` that side's input echo:
-
-  - ``nrows`` (``column`` null): the two row counts (integers);
-  - ``present``: whether the column exists in each (booleans, exactly one true);
-  - ``position``: the column's index among the columns both have, in each (integers);
-  - ``content``: the column in full on each side (``{type, missing, labels`` (the first
-    five, or null for a column without labels), ``ordered, checksum}``), plus
-    ``fields``, the facts that differ (``type`` only across value families: int32
-    against float64 is no difference).
+  local paths) and ``sizes[].sides.<x>.not_run_reason``: ``timed_out_at_smaller_size``,
+  ``data_error`` or ``side_time_used`` when the status is ``not_run``, else null.
+- ``sizes[].sides.<x>.self_agreement``: ``{varied, min_digits, mismatches,
+  not_comparable}``, defined in ``comparison``.
+- ``sizes[].input_check``: ``{matched, differences}``. ``differences[]`` is ``{side, column,
+  fields}``: ``fields`` is ``["nrows"]`` (with a null ``column``), ``["present"]`` for a
+  column that only one of the source and the side's echo has, or the facts in which a
+  column differs: ``position``, ``type`` (int32 against float64 is no difference),
+  ``missing``, ``labels``, ``ordered`` and ``checksum``.
 - ``sizes[].alignment.tables[].aligned_rows`` and ``.row_labels`` (columns that name the
   rows of a table without keys); ``sizes[].alignment.only_a_tables`` and
   ``.only_b_tables`` (each table's name and its number of output values);
@@ -98,39 +86,16 @@ as its own OS user, Linux; only with ``--sandbox systemd``, see ``run``) or
   a, b, digits}``, fewest digits first: the first row that differs infinitely, then up to
   five finite rows below 16 digits.
 
-**Outcomes** for each size, in this order:
-
-1. ``inputs_differed``;
-2. ``side_a_errored`` / ``side_b_errored`` / ``both_errored`` (a load or call error, or a
-   crash);
-3. ``returned_unsupported_object``, ``timed_out``, ``not_run`` (a side did not run at
-   this size: see its ``not_run_reason``), ``could_not_install``;
-4. the data problem, if any: ``could_not_fetch_source`` (a file or URL that could not be
-   read), ``input_too_large`` (over ``max_rows``, or a download over its limit) or
-   ``data_invalid`` (malformed CSV, a bad recipe);
-5. ``output_too_large``, and ``output_unreadable`` (an output directory the engine
-   cannot read: a harness fault);
-6. the alignment outcomes (``table_missing``, ``different_rows``, ... from ``align``), table
-   by table;
-7. ``values_not_comparable`` (from ``agreement``): a compared column has cells that only one
-   side is missing; the agreement's ``not_comparable`` lists them by column;
-8. informational: ``modified_input`` (a side's function modified its input;
-   ``sizes[].sides.<x>.modified_input`` says which), ``extract_outweighs_call`` (a side's
-   ``extract(result)``, which the time per call leaves out, took longer than a call:
-   ``sizes[].sides.<x>.extract_outweighs_call`` says which),
-   ``warned`` (a side raised warnings during its calls: ``sizes[].sides.<x>.warnings``),
-   and ``stochastic_monte_carlo`` when either side is stochastic.
-
-Each outcome appears once.
+**Outcomes** of each size are listed once each, in the order ``size_outcomes`` adds them;
+``docs/records.md`` explains them all.
 """
 
 from __future__ import annotations
 
 import json
 import math
-import re
 import statistics
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -140,28 +105,21 @@ import numpy as np
 from . import __version__
 from .agreement import AgreementReport, digits_json, key_json
 from .align import AlignmentReport, _datetime_text
-from .frame import Column, Frame, _effective_mask, _first_appearance, fingerprint, value_fingerprint
+from .frame import Column, Frame, _effective_mask, _first_appearance, value_fingerprint
 from .timing import SpeedResult
 
 RECORD_VERSION = 2
 TEXT_MAX = 4096  # error tracebacks and log tails, in characters
-LABELS_SHOWN = 5
-STATUSES = (
-    "ok", "load_error", "call_error", "unsupported", "timeout", "crashed", "install_failed",
-    "not_run",
-)  # fmt: skip
 ERRORED = frozenset({"load_error", "call_error", "crashed"})
 DATA_ERRORS = ("could_not_fetch_source", "input_too_large", "data_invalid")
-NOT_RUN_REASONS = ("timed_out_at_smaller_size", "data_error", "side_time_used")
 INTEGRITY_LEVELS = ("local", "isolated-users", "shared-user")
 RUN_KEYS = (
     "id", "started", "finished", "trigger", "idempotency_key", "integrity", "compare_version",
     "compared_at",
 )  # fmt: skip
 MACHINE_KEYS = (
-    "os", "os_version", "platform", "cpu_model", "cores", "memory_bytes", "runner_image",
+    "os", "os_version", "platform", "cpu_model", "cores", "memory_bytes",
 )  # fmt: skip
-_HEX = re.compile(r"[0-9a-f]{1,128}")
 
 
 # ---------------------------------------------------------------- JSON
@@ -236,13 +194,8 @@ def alignment_json(rep: AlignmentReport) -> dict:
     )
 
 
-def speed_json(res: SpeedResult, scrub: Callable[[str], str | None] | None = None) -> dict:
-    """The speed measurement. ``scrub`` hides local paths in the protocol's stop errors."""
-    out = to_json_safe(asdict(res))
-    if scrub is not None:
-        for err in out["protocol"].get("stop_errors") or []:
-            err["message"] = scrub(err.get("message") or "")
-    return out
+def speed_json(res: SpeedResult) -> dict:
+    return to_json_safe(asdict(res))
 
 
 # ---------------------------------------------------------------- extracts
@@ -332,79 +285,42 @@ def worst_rows(rep: AlignmentReport, agreement: AgreementReport) -> list[dict]:
 
 # ---------------------------------------------------------------- the input check
 
-_FACTS = ("type", "missing", "labels", "ordered", "checksum")
-
 
 def _facts(col: Column) -> dict[str, Any]:
-    """What the value fingerprint sees of one column: its type, missing cells (NaN
-    included), labels in order (first appearance for strings, the first five shown),
-    ordered flag and a checksum of the values."""
+    """What the value fingerprint sees of one column. Whole and decimal numbers are of one
+    type: pandas loads whole numbers with missing values as decimals."""
     mask = _effective_mask(col, numeric=True)
-    if col.type == "string":
-        labels: list[str] | None = list(_first_appearance(col, mask)[1])
-    elif col.type == "category":
-        labels = list(col.labels or ())
-    else:
-        labels = None
+    labels = _first_appearance(col, mask)[1] if col.type == "string" else col.labels
     return {
-        "type": col.type,
+        "type": "number" if col.type in ("int32", "float64") else col.type,
         "missing": 0 if mask is None else int(mask.sum()),
-        "labels": labels,
+        "labels": tuple(labels or ()),
         "ordered": bool(col.ordered),
         "checksum": value_fingerprint(Frame("column", (col,))),
     }
 
 
-def _family(ctype: str) -> str:
-    return "numeric" if ctype in ("int32", "float64") else ctype
-
-
 def _differences(source: Frame, echo: Frame, side: str) -> list[dict]:
-    """How one side's echo differs from the source data: the row count, columns missing
-    on either side, columns out of order, and every column whose content differs (with
-    both descriptions in full and the facts that differ)."""
+    """How one side's echo differs from the source data (see the module docstring)."""
 
-    def diff(column: str | None, field: str, src: Any, got: Any, **extra: Any) -> dict:
-        return {"side": side, "column": column, "field": field, "source": src, "echo": got,
-                **extra}  # fmt: skip
+    def diff(column: str | None, fields: list[str]) -> dict:
+        return {"side": side, "column": column, "fields": fields}
 
-    out = []
-    if source.nrows != echo.nrows:
-        out.append(diff(None, "nrows", source.nrows, echo.nrows))
+    out = [diff(None, ["nrows"])] if source.nrows != echo.nrows else []
     src = {c.name: c for c in source.columns}
     got = {c.name: c for c in echo.columns}
     shared_src = [n for n in src if n in got]
     shared_got = [n for n in got if n in src]
-    for name in [*src, *(n for n in got if n not in src)]:
+    for name in {**src, **got}:
         if name not in got or name not in src:
-            out.append(diff(name, "present", name in src, name in got))
+            out.append(diff(name, ["present"]))
             continue
-        if shared_src.index(name) != shared_got.index(name):
-            out.append(diff(name, "position", shared_src.index(name), shared_got.index(name)))
-        fs, fg = _facts(src[name]), _facts(got[name])
-        fields = [
-            f
-            for f in _FACTS
-            if (_family(fs[f]) != _family(fg[f]) if f == "type" else fs[f] != fg[f])
-        ]
+        fields = ["position"] if shared_src.index(name) != shared_got.index(name) else []
+        want, have = _facts(src[name]), _facts(got[name])
+        fields += [f for f in want if want[f] != have[f]]
         if fields:
-            for facts in (fs, fg):
-                if facts["labels"] is not None:
-                    facts["labels"] = facts["labels"][:LABELS_SHOWN]
-            out.append(diff(name, "content", fs, fg, fields=fields))
+            out.append(diff(name, fields))
     return out
-
-
-def conversions(source: Frame, echo: Frame) -> list[dict]:
-    """The type conversions a side made while loading the data, from its echo: an int32
-    column that arrived as float64 (pandas, for an int column with missing values; R, for
-    one holding -2^31) is ``int_to_float``. Values still match."""
-    got = {c.name: c for c in echo.columns}
-    return [
-        {"column": c.name, "kind": "int_to_float", "from": "int32", "to": "float64"}
-        for c in source.columns
-        if c.type == "int32" and c.name in got and got[c.name].type == "float64"
-    ]
 
 
 def input_check(source: Frame, echoes: Mapping[str, Frame | None]) -> dict:
@@ -412,51 +328,23 @@ def input_check(source: Frame, echoes: Mapping[str, Frame | None]) -> dict:
 
     ``matched`` is True when the value fingerprints of the source and both echoes are
     equal, False when an echo differs, and None when an echo is missing and none differs.
-    Each side's entry lists its ``conversions`` (see there).
     """
     want = value_fingerprint(source)
-    out: dict[str, Any] = {"matched": None, "differences": []}
-    found: list[bool] = []
-    for side in ("a", "b"):
-        echo = echoes.get(side)
-        if echo is None:
-            out[side] = None
-            continue
-        vfp = value_fingerprint(echo)
-        out[side] = {
-            "fingerprint": fingerprint(echo),
-            "value_fingerprint": vfp,
-            "conversions": conversions(source, echo),
-        }
-        found.append(vfp == want)
-        if vfp != want:
-            out["differences"] += _differences(source, echo, side)
-    if not all(found):
-        out["matched"] = False
-    elif len(found) == 2:
-        out["matched"] = True
-    return to_json_safe(out)
+    got = {side: echo for side, echo in echoes.items() if echo is not None}
+    differ = [side for side, echo in got.items() if value_fingerprint(echo) != want]
+    return {
+        "matched": False if differ else (True if len(got) == len(echoes) else None),
+        "differences": [d for side in differ for d in _differences(source, got[side], side)],
+    }
 
 
 # ---------------------------------------------------------------- outcomes
-
-
-def not_run_reason(status: str, reason: str | None) -> str | None:
-    """``reason`` if it fits ``status``: one of ``NOT_RUN_REASONS`` for ``not_run``, None
-    for every other status; otherwise ValueError."""
-    if status == "not_run":
-        if reason not in NOT_RUN_REASONS:
-            raise ValueError(f"status not_run needs a reason from {NOT_RUN_REASONS}: {reason!r}")
-    elif reason is not None:
-        raise ValueError(f"status {status!r} has no not_run reason, got {reason!r}")
-    return reason
 
 
 def size_outcomes(
     *,
     statuses: Mapping[str, str],
     input_matched: bool | None,
-    modified: Mapping[str, bool | None],
     data_error: str | None = None,
     too_large: Iterable[str] = (),
     unreadable: Iterable[str] = (),
@@ -466,11 +354,8 @@ def size_outcomes(
     extract_outweighs: Mapping[str, bool] | None = None,
     warned: Mapping[str, bool] | None = None,
 ) -> list[str]:
-    """The structural outcomes of one size (see the module docstring for the order).
-    ``data_error`` is the kind of data problem, one of ``DATA_ERRORS``; ``agreement`` holds
-    the agreement's outcomes (``values_not_comparable``)."""
-    if data_error is not None and data_error not in DATA_ERRORS:
-        raise ValueError(f"unknown data error kind {data_error!r}")
+    """The structural outcomes of one size. ``data_error`` is the kind of data problem;
+    ``agreement`` holds the agreement's outcomes (``values_not_comparable``)."""
     out: list[str] = []
     if input_matched is False:
         out.append("inputs_differed")
@@ -494,8 +379,6 @@ def size_outcomes(
         out.append("output_unreadable")
     out += alignment
     out += agreement
-    if any(v is True for v in modified.values()):
-        out.append("modified_input")
     if any(v is True for v in (extract_outweighs or {}).values()):
         out.append("extract_outweighs_call")
     if any(v is True for v in (warned or {}).values()):
@@ -568,10 +451,7 @@ def write_record(record: dict, envs: dict[str, dict], out: Path) -> Path:
     text = dumps(record)  # raises before anything is written
     files = {}
     for env_hash, manifest in envs.items():
-        hex_part = env_hash.split(":", 1)[-1]
-        if not _HEX.fullmatch(hex_part):
-            raise ValueError(f"not an environment hash: {env_hash!r}")
-        files[hex_part] = dumps(manifest)
+        files[env_hash.split(":", 1)[-1]] = dumps(manifest)
     out.mkdir(parents=True, exist_ok=True)
     for hex_part, body in files.items():
         (out / "envs").mkdir(exist_ok=True)

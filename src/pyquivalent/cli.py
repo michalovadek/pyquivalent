@@ -1,27 +1,8 @@
-"""The command-line tool.
+"""The command-line tool; ``pyquivalent <command> --help`` lists the options.
 
-- ``pyquivalent run <file> [--out DIR] [--sizes 10000,...] [--quick] [--integrity L]
-  [--sandbox none|systemd] [--side-total SECONDS] [--stage install|execute|compare|all]``
-  runs a submission and prints the summary. The exit code is 0 whatever the sides'
-  agreement: the record holds degrees, never verdicts. ``--stage`` runs one stage only; the
-  later ones need the same file, ``--out`` and ``--sizes``, and execute the same
-  ``--sandbox``. A stage before compare prints where ``raw/`` is. ``--sandbox systemd``
-  (Linux) runs every side process as a systemd unit of the side's own user, ``pyq-a`` or
-  ``pyq-b`` (``pyquivalent.sandbox``), which makes the integrity ``isolated-users``;
-  without it ``--integrity`` is ``local`` (the default) or ``shared-user``. An
-  inconsistent combination is a usage error.
-- ``pyquivalent --version`` prints the engine's version.
-- ``pyquivalent validate <file>`` prints the normalised submission, or its problems.
-- ``pyquivalent compare <out_dir>`` reruns only the compare stage on ``out_dir/raw``.
-- ``pyquivalent sandbox-script`` prints the path of the Linux sandbox's setup script
-  (``sudo bash "$(pyquivalent sandbox-script)" setup``; see ``pyquivalent.sandbox``).
-- ``pyquivalent data <generator> [--param k=v] --size N --seed S --out DIR`` writes
-  generated data as a pyq-frame. Dotted keys set nested recipe values
-  (``outcome.model=logit``), and values are read as JSON where they parse.
-
-Exit codes: 0 done, 1 an invalid submission or recipe, 2 a usage error (including an
-output directory that cannot be used), 75 an infrastructure failure (an outage, or a
-missing uv or Rscript; retry once fixed).
+Exit codes: 0 done, whatever the sides' agreement (a record holds degrees, never verdicts),
+1 an invalid submission, 2 a usage error (including an output directory that cannot be used),
+75 an infrastructure failure (an outage, or a missing uv or Rscript; retry once fixed).
 """
 
 from __future__ import annotations
@@ -33,16 +14,13 @@ import sys
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 from . import __version__
 from .comparison import compare_stage
 from .config import SIZE_LADDER, Limits, SpeedSettings
 from .envs import InfraError
-from .frame import FrameError, fingerprint, write_frame
-from .generators import GENERATORS, RecipeError, generate
-from .record import INTEGRITY_LEVELS
-from .run import STAGES, StageError, derive_integrity, run_submission
+from .frame import FrameError
+from .run import STAGES, StageError, run_submission
 from .sandbox import SCRIPT, sandbox_named
 from .submission import SubmissionError, load_submission
 from .summary import format_summary
@@ -105,17 +83,6 @@ def _seconds(text: str) -> float:
     return value
 
 
-def _param(text: str) -> tuple[list[str], Any]:
-    key, sep, value = text.partition("=")
-    if not sep or not key.strip():
-        raise argparse.ArgumentTypeError(f"expected key=value, got {text!r}")
-    try:
-        parsed: Any = json.loads(value)
-    except ValueError:
-        parsed = value
-    return key.strip().split("."), parsed
-
-
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pyquivalent", description="Compare two implementations on identical data."
@@ -127,11 +94,6 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--out", type=Path, help="output directory (default: pyq-runs/...)")
     run.add_argument("--sizes", type=_sizes, help="comma-separated sizes, e.g. 1000,10000")
     run.add_argument("--quick", action="store_true", help="1 pair, 1 warm-up, 3 rounds")
-    run.add_argument(
-        "--integrity",
-        choices=INTEGRITY_LEVELS,
-        help="the record's integrity (default: isolated-users with --sandbox systemd, else local)",
-    )
     run.add_argument(
         "--sandbox",
         choices=("none", "systemd"),
@@ -157,23 +119,7 @@ def _parser() -> argparse.ArgumentParser:
     cmp = sub.add_parser("compare", help="rerun the compare stage on an output directory")
     cmp.add_argument("out_dir", type=Path)
     sub.add_parser("sandbox-script", help="print the path of the Linux sandbox's setup script")
-    data = sub.add_parser("data", help="write generated data as a pyq-frame")
-    data.add_argument("generator", choices=sorted(GENERATORS))
-    data.add_argument("--param", type=_param, action="append", default=[], metavar="K=V")
-    data.add_argument("--size", type=int, required=True)
-    data.add_argument("--seed", type=int, required=True)
-    data.add_argument("--out", type=Path, required=True)
     return parser
-
-
-def _make_directory(out: Path) -> bool:
-    """Create the output directory; False, with a message, when that is impossible."""
-    try:
-        out.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        _print(f"pyquivalent: cannot use {out}: {exc}", err=True)
-        return False
-    return True
 
 
 def _report(record_path: Path) -> None:
@@ -196,20 +142,22 @@ def _run(args: argparse.Namespace) -> int:
     out = args.out or default_out_dir(sub.title)
     try:
         sandbox = sandbox_named(args.sandbox)
-        integrity = derive_integrity(args.integrity, sandbox)
     except ValueError as exc:
         _print(f"pyquivalent: {exc}", err=True)
         return EXIT_USAGE
     stages = STAGES if args.stage == "all" else (args.stage,)
-    if "install" in stages and not _make_directory(out):
-        return EXIT_USAGE
+    if "install" in stages:
+        try:
+            out.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            _print(f"pyquivalent: cannot use {out}: {exc}", err=True)
+            return EXIT_USAGE
     try:
         path = run_submission(
             sub,
             out,
             limits=Limits(side_total_s=args.side_total),
             speed=speed,
-            integrity=integrity,
             stages=stages,
             sandbox=sandbox,
         )
@@ -261,32 +209,6 @@ def _compare(args: argparse.Namespace) -> int:
     return 0
 
 
-def _data(args: argparse.Namespace) -> int:
-    params: dict[str, Any] = {}
-    for path, value in args.param:
-        node = params
-        for key in path[:-1]:
-            node = node.setdefault(key, {})
-            if not isinstance(node, dict):
-                _print(f"--param {'.'.join(path)}: {key} is already a value", err=True)
-                return EXIT_INVALID
-        node[path[-1]] = value
-    try:
-        gen = generate(args.generator, params, args.size, args.seed)
-    except RecipeError as exc:
-        _print(f"invalid generator parameters: {exc}", err=True)
-        return EXIT_INVALID
-    if not _make_directory(args.out):
-        return EXIT_USAGE
-    write_frame(gen.frame, args.out)
-    frame = gen.frame
-    _print(
-        f"wrote {frame.nrows} rows x {len(frame.columns)} columns to {args.out} "
-        f"({fingerprint(frame)})"
-    )
-    return 0
-
-
 def _sandbox_script(args: argparse.Namespace) -> int:
     _print(str(SCRIPT))
     return 0
@@ -294,6 +216,6 @@ def _sandbox_script(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    handlers = {"run": _run, "validate": _validate, "compare": _compare, "data": _data,
+    handlers = {"run": _run, "validate": _validate, "compare": _compare,
                 "sandbox-script": _sandbox_script}  # fmt: skip
     return handlers[args.command](args)

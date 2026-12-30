@@ -13,22 +13,19 @@ import pytest
 from pyquivalent import __version__
 from pyquivalent.agreement import compare
 from pyquivalent.align import align
-from pyquivalent.frame import Column, Frame, fingerprint, value_fingerprint
+from pyquivalent.frame import Column, Frame
 from pyquivalent.record import (
     RECORD_VERSION,
     alignment_json,
     dumps,
     extract_tables,
     input_check,
-    not_run_reason,
     size_outcomes,
-    speed_json,
     worst_rows,
     write_record,
 )
 from pyquivalent.submission import CompareSpec
 from pyquivalent.summary import format_summary
-from pyquivalent.timing import SideSpeed, SpeedResult
 
 # ---------------------------------------------------------------- extracts
 
@@ -140,13 +137,6 @@ def test_input_check_matched() -> None:
     as_float = Frame("data", (*src.columns[:3], Column("k", "float64", np.array([1.0, 2.0, 3.0]))))
     chk = input_check(src, {"a": src, "b": as_float})
     assert chk["matched"] is True and chk["differences"] == []
-    want = {"fingerprint": fingerprint(src), "value_fingerprint": value_fingerprint(src)}
-    assert chk["a"] == {**want, "conversions": []}
-    assert chk["b"]["fingerprint"] != fingerprint(src)  # the strict fingerprint sees the type
-    # ... and the widening is noted for that side (pandas: an int column with missing values)
-    assert chk["b"]["conversions"] == [
-        {"column": "k", "kind": "int_to_float", "from": "int32", "to": "float64"}
-    ]
 
 
 def test_input_check_reports_each_differing_column() -> None:
@@ -162,55 +152,31 @@ def test_input_check_reports_each_differing_column() -> None:
     )
     chk = input_check(src, {"a": src, "b": echo})
     assert chk["matched"] is False
-    diffs = {d["column"]: d for d in chk["differences"]}
-    assert all(d["side"] == "b" and d["field"] == "content" for d in chk["differences"])
-    assert set(diffs) == {"x", "g", "s", "k"}
-    # each entry describes the column on both sides in full, and names what differs
-    x = diffs["x"]
-    assert set(x["source"]) == {"type", "missing", "labels", "ordered", "checksum"}
-    assert (x["source"]["missing"], x["echo"]["missing"]) == (0, 1)
-    assert x["fields"] == ["missing", "checksum"]
-    assert diffs["g"]["fields"] == ["labels", "checksum"]
-    assert diffs["g"]["source"]["labels"] == ["lo", "hi"]
-    assert diffs["g"]["echo"]["labels"] == ["hi", "lo"]
-    assert diffs["s"]["fields"] == ["labels", "checksum"]
-    assert diffs["k"]["fields"] == ["checksum"]
-    assert diffs["k"]["source"]["checksum"] != diffs["k"]["echo"]["checksum"]
+    assert chk["differences"] == [
+        {"side": "b", "column": "x", "fields": ["missing", "checksum"]},
+        {"side": "b", "column": "g", "fields": ["labels", "checksum"]},
+        {"side": "b", "column": "s", "fields": ["labels", "checksum"]},
+        {"side": "b", "column": "k", "fields": ["checksum"]},
+    ]
 
 
 def test_input_check_reports_co_occurring_differences() -> None:
-    """A column that changed type and lost values reports both, not only the first."""
+    """A column that moved, changed type and lost values reports it all."""
     src = _source()
-    labels = tuple(f"L{i}" for i in range(8))
-    many = Frame("data", (Column("c", "category", np.arange(3, dtype=np.int32), labels=labels),))
-    echo = Frame(
-        "data",
-        (
-            Column("x", "string", np.array([0, 0, 1], np.int32),
-                   mask=np.array([False, True, False]), labels=("1", "3")),
-            *src.columns[1:],
-        ),
-    )  # fmt: skip
-    chk = input_check(src, {"a": echo, "b": src})
-    (d,) = chk["differences"]
-    assert (d["side"], d["column"]) == ("a", "x")
-    assert d["fields"] == ["type", "missing", "labels", "checksum"]
-    assert (d["source"]["type"], d["echo"]["type"]) == ("float64", "string")
-    assert (d["source"]["missing"], d["echo"]["missing"]) == (0, 1)
-    assert d["source"]["labels"] is None and d["echo"]["labels"] == ["1", "3"]
-    # labels are cut to the first five
-    other = Frame("data", (Column("c", "category", np.arange(3, dtype=np.int32),
-                                  labels=labels[::-1]),))  # fmt: skip
-    (d,) = input_check(many, {"a": many, "b": other})["differences"]
-    assert d["source"]["labels"] == ["L0", "L1", "L2", "L3", "L4"]
-    assert d["echo"]["labels"] == ["L7", "L6", "L5", "L4", "L3"]
+    x = Column("x", "string", np.array([0, 0, 1], np.int32), mask=np.array([False, True, False]),
+               labels=("1", "3"))  # fmt: skip
+    echo = Frame("data", (*src.columns[1:], x))
+    differences = input_check(src, {"a": echo, "b": src})["differences"]
+    found = {d["column"]: d["fields"] for d in differences}
+    assert found["x"] == ["position", "type", "missing", "labels", "checksum"]
+    assert found["g"] == found["s"] == found["k"] == ["position"]
 
 
 def test_input_check_missing_echo() -> None:
     src = _source()
     assert input_check(src, {"a": src, "b": None})["matched"] is None
     chk = input_check(src, {"a": None, "b": None})
-    assert chk["matched"] is None and chk["a"] is None and chk["b"] is None
+    assert chk == {"matched": None, "differences": []}
 
 
 def test_input_check_column_set_and_rows() -> None:
@@ -218,12 +184,11 @@ def test_input_check_column_set_and_rows() -> None:
     fewer = Frame("data", src.columns[:2] + src.columns[3:])
     chk = input_check(src, {"a": fewer, "b": src})
     assert chk["matched"] is False
-    assert [(d["column"], d["field"]) for d in chk["differences"]] == [("s", "present")]
-    assert (chk["differences"][0]["source"], chk["differences"][0]["echo"]) == (True, False)
+    assert {"side": "a", "column": "s", "fields": ["present"]} in chk["differences"]
     short = Frame("data", tuple(Column(c.name, c.type, c.values[:2], None, c.labels)
                                 for c in src.columns))  # fmt: skip
     chk = input_check(src, {"a": src, "b": short})
-    assert chk["differences"][0]["field"] == "nrows"
+    assert chk["differences"][0] == {"side": "b", "column": None, "fields": ["nrows"]}
 
 
 # ---------------------------------------------------------------- outcomes
@@ -241,12 +206,10 @@ def test_extract_outweighs_call_needs_a_speed_measurement() -> None:
 
 def test_size_outcomes() -> None:
     ok = {"a": "ok", "b": "ok"}
-    none = {"a": None, "b": None}
-    assert size_outcomes(statuses=ok, input_matched=True, modified=none) == []
+    assert size_outcomes(statuses=ok, input_matched=True) == []
     out = size_outcomes(
         statuses={"a": "ok", "b": "call_error"},
         input_matched=False,
-        modified={"a": True, "b": None},
         alignment=["different_rows", "table_missing"],
         stochastic=True,
         extract_outweighs={"a": False, "b": True},
@@ -257,7 +220,6 @@ def test_size_outcomes() -> None:
         "side_b_errored",
         "different_rows",
         "table_missing",
-        "modified_input",  # informational
         "extract_outweighs_call",  # informational: the time per call leaves extract() out
         "warned",  # informational: a side raised warnings during its calls
         "stochastic_monte_carlo",
@@ -266,20 +228,19 @@ def test_size_outcomes() -> None:
     assert size_outcomes(
         statuses=ok,
         input_matched=True,
-        modified=none,
         alignment=["different_rows"],
         agreement=["values_not_comparable"],
     ) == ["different_rows", "values_not_comparable"]
-    assert size_outcomes(
-        statuses={"a": "crashed", "b": "load_error"}, input_matched=None, modified=none
-    ) == ["both_errored"]
-    assert size_outcomes(
-        statuses={"a": "unsupported", "b": "timeout"}, input_matched=None, modified=none
-    ) == ["returned_unsupported_object", "timed_out"]
+    assert size_outcomes(statuses={"a": "crashed", "b": "load_error"}, input_matched=None) == [
+        "both_errored"
+    ]
+    assert size_outcomes(statuses={"a": "unsupported", "b": "timeout"}, input_matched=None) == [
+        "returned_unsupported_object",
+        "timed_out",
+    ]
     assert size_outcomes(
         statuses={"a": "install_failed", "b": "ok"},
         input_matched=None,
-        modified=none,
         too_large=["b"],
         unreadable=["b"],
     ) == ["could_not_install", "output_too_large", "output_unreadable"]
@@ -288,36 +249,9 @@ def test_size_outcomes() -> None:
         assert size_outcomes(
             statuses={"a": "not_run", "b": "not_run"},
             input_matched=None,
-            modified=none,
             data_error=kind,
         ) == ["not_run", kind]
-    assert size_outcomes(
-        statuses={"a": "not_run", "b": "ok"}, input_matched=None, modified=none
-    ) == ["not_run"]
-    with pytest.raises(ValueError):
-        size_outcomes(statuses=ok, input_matched=None, modified=none, data_error="oops")
-
-
-def test_not_run_reason_is_validated() -> None:
-    assert not_run_reason("not_run", "timed_out_at_smaller_size") == "timed_out_at_smaller_size"
-    assert not_run_reason("not_run", "data_error") == "data_error"
-    assert not_run_reason("not_run", "side_time_used") == "side_time_used"
-    assert not_run_reason("ok", None) is None
-    for status, reason in (("not_run", None), ("not_run", "bored"), ("ok", "data_error")):
-        with pytest.raises(ValueError):
-            not_run_reason(status, reason)
-
-
-# ---------------------------------------------------------------- speed
-
-
-def test_speed_json_scrubs_stop_errors() -> None:
-    side = SideSpeed(per_call_ns=[2.5])
-    errors = [{"side": "a", "pair": 0, "message": "C:/home/x failed"}]
-    res = SpeedResult(pairs=1, rounds=[1], a=side, b=side, protocol={"stop_errors": errors})
-    j = speed_json(res, scrub=lambda t: t.replace("C:/home/x", "<out>"))
-    assert j["a"] == {"per_call_ns": [2.5], "extract_ns": []} and j["rounds"] == [1]
-    assert j["protocol"]["stop_errors"][0]["message"] == "<out> failed"
+    assert size_outcomes(statuses={"a": "not_run", "b": "ok"}, input_matched=None) == ["not_run"]
 
 
 # ---------------------------------------------------------------- writing
@@ -348,7 +282,7 @@ SIZE_KEYS = {
 }  # fmt: skip
 SIZE_SIDE_KEYS = {
     "status", "error", "log_tail", "not_run_reason", "startup_ns", "data_load_ns", "code_load_ns",
-    "first_call_ns", "extract_ns", "extract_outweighs_call", "modified_input", "self_agreement",
+    "first_call_ns", "extract_ns", "extract_outweighs_call", "self_agreement",
     "warnings", "warnings_capped",
 }  # fmt: skip
 
@@ -369,7 +303,7 @@ def test_record_schema_keys(py_run) -> None:
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", rec["run"]["compared_at"])
     assert rec["run"]["compared_at"] >= rec["run"]["finished"]
     assert set(rec["machine"]) == {
-        "os", "os_version", "platform", "cpu_model", "cores", "memory_bytes", "runner_image",
+        "os", "os_version", "platform", "cpu_model", "cores", "memory_bytes",
     }  # fmt: skip
     assert rec["machine"]["cores"] >= 1 and rec["machine"]["memory_bytes"] > 0
     assert set(rec["sides"]) == {"a", "b"} and set(rec["envs"]) == {"a", "b"}
@@ -380,15 +314,15 @@ def test_record_schema_keys(py_run) -> None:
         assert s["env_hash"] == rec["envs"][side]
         assert s["install"]["status"] == "ok"
         assert s["environment"] == "current" and s["environment_basename"] is None
-        assert s["threads"] >= 1 and "threadpool_info" in s
+        assert s["threads"] >= 1
     size = rec["sizes"][0]
     assert set(size) == SIZE_KEYS
     for side in "ab":
         assert set(size["sides"][side]) == SIZE_SIDE_KEYS
         assert set(size["sides"][side]["self_agreement"]) == {
-            "varied", "min_digits", "mismatches", "not_comparable", "variants", "processes",
+            "varied", "min_digits", "mismatches", "not_comparable",
         }  # fmt: skip
-    assert set(size["input_check"]) == {"matched", "a", "b", "differences"}
+    assert set(size["input_check"]) == {"matched", "differences"}
     assert set(size["extracts"]) == {"a", "b", "worst_rows"}
     for key in ("kind", "id", "params", "seed", "nrows", "fingerprint", "value_fingerprint"):
         assert key in size["data"]

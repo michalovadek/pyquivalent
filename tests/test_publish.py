@@ -44,7 +44,6 @@ def test_publish_manifest_reduces_and_scrubs(tmp_path: Path) -> None:
             {"name": "mine", "version": "1", "source": str(home / "src" / "mine"), "sha": None},
             {"name": "numpy", "version": "2", "source": "pypi", "sha": None},
         ],
-        "threadpool_info": [{"filepath": str(home / "lib" / "libopenblas.dll"), "num_threads": 4}],
         "blas": {"lib directory": str(home / "lib")},
     }
     out = publish_manifest(manifest, scrub)
@@ -52,7 +51,6 @@ def test_publish_manifest_reduces_and_scrubs(tmp_path: Path) -> None:
         "name": "mine", "version": "1", "source": "local", "basename": "mine", "sha": None,
     }  # fmt: skip
     assert out["packages"][1]["source"] == "pypi" and "basename" not in out["packages"][1]
-    assert out["threadpool_info"] == [{"filepath": "libopenblas.dll", "num_threads": 4}]
     assert out["blas"] == {"lib directory": str(Path("~") / "lib")}
     assert manifest["packages"][0]["source"] == str(home / "src" / "mine")  # not modified
     assert str(home) not in json.dumps(out)

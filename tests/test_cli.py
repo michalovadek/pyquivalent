@@ -10,14 +10,12 @@ import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 import pyquivalent.cli as cli
 import pyquivalent.sandbox as sandbox
 from pyquivalent.config import SpeedSettings
 from pyquivalent.envs import InfraError
-from pyquivalent.frame import read_frame
 
 VALID = '''
 title = "lstsq vs solve"
@@ -94,8 +92,7 @@ def test_cli_runs_the_stages_and_prints_a_summary(
     fast = functools.partial(SpeedSettings, pause_s=0.0, target_halfwidth=1.0)
     monkeypatch.setattr(cli, "SpeedSettings", fast)
     out = tmp_path / "run out"
-    common = ["run", str(valid), "--out", str(out), "--sizes", "1000", "--quick",
-              "--integrity", "shared-user"]  # fmt: skip
+    common = ["run", str(valid), "--out", str(out), "--sizes", "1000", "--quick"]
     assert cli.main([*common, "--stage", "install"]) == 0
     assert (out / "raw" / "envs.json").is_file() and not (out / "raw" / "execute.json").exists()
     assert cli.main([*common, "--stage", "execute"]) == 0
@@ -111,7 +108,7 @@ def test_cli_runs_the_stages_and_prints_a_summary(
     assert (protocol["warmups"], protocol["min_rounds"], speed["pairs"]) == (1, 3, 1)
     assert protocol["max_rounds"] == 3  # quick means 3 rounds, however noisy the machine
     assert rec["submission"]["normalized"]["data"]["sizes"] == [1000]
-    assert rec["run"]["integrity"] == "shared-user" and rec["run"]["trigger"] == "local"
+    assert rec["run"]["integrity"] == "local" and rec["run"]["trigger"] == "local"
 
     # compare re-reads raw/ and prints the same summary
     assert cli.main(["compare", str(out)]) == 0
@@ -175,31 +172,6 @@ def test_cli_infra_error_exits_75(valid: Path, tmp_path: Path, capsys, monkeypat
     assert "Traceback" not in err
 
 
-def test_cli_data_writes_frame(tmp_path: Path, capsys) -> None:
-    out = tmp_path / "frame"
-    params = ["--param", "outcome.model=logit", "--param", "outcome.intercept=0.25"]
-    args = ["data", "cross_section/v1", *params, "--size", "200", "--seed", "3", "--out", str(out)]
-    assert cli.main(args) == 0
-    frame = read_frame(out)
-    assert frame.nrows == 200 and (out / "manifest.R").is_file()
-    assert set(np.unique(frame.column("y").values)) <= {0.0, 1.0}
-    assert "200 rows" in capsys.readouterr().out
-
-
-def test_cli_data_needs_a_seed(tmp_path: Path, capsys) -> None:
-    args = ["data", "cross_section/v1", "--size", "10", "--out", str(tmp_path / "f")]
-    with pytest.raises(SystemExit) as exc:
-        cli.main(args)
-    assert exc.value.code == 2 and "--seed" in capsys.readouterr().err
-
-
-def test_cli_data_reports_recipe_errors(tmp_path: Path, capsys) -> None:
-    args = ["data", "cross_section/v1", "--param", "outcome.model=quadratic", "--size", "10",
-            "--seed", "1", "--out", str(tmp_path / "f")]  # fmt: skip
-    assert cli.main(args) == 1
-    assert "outcome.model" in capsys.readouterr().err
-
-
 def test_default_out_dir() -> None:
     now = datetime(2026, 12, 16, 10, 15, 30, tzinfo=UTC)
     got = cli.default_out_dir("NIST Longley: R lm vs numpy lstsq!", now)
@@ -207,7 +179,7 @@ def test_default_out_dir() -> None:
     assert cli.default_out_dir("ü", now) == Path("pyq-runs") / "20261216T101530Z-run"
 
 
-def test_cli_sandbox_sets_the_integrity(valid: Path, tmp_path: Path, capsys, monkeypatch) -> None:
+def test_cli_picks_the_sandbox(valid: Path, tmp_path: Path, monkeypatch) -> None:
     seen: dict = {}
 
     def fake_run(sub, out, **kwargs):
@@ -218,17 +190,10 @@ def test_cli_sandbox_sets_the_integrity(valid: Path, tmp_path: Path, capsys, mon
     monkeypatch.setattr(sandbox, "ROOT", tmp_path)  # as if set up
     (tmp_path / "side").mkdir()
     out = ["--out", str(tmp_path / "o")]
-    assert cli.main(["run", str(valid), *out, "--integrity", "isolated-users"]) == 2
-    assert "--sandbox systemd" in capsys.readouterr().err
-    units = ["--sandbox", "systemd"]
-    assert cli.main(["run", str(valid), *out, *units, "--integrity", "shared-user"]) == 2
-    with pytest.raises(SystemExit):
-        cli.main(["run", str(valid), *out, *units])
-    assert seen["integrity"] == "isolated-users" and seen["sandbox"].name == "systemd"
-    seen.clear()
-    with pytest.raises(SystemExit):
-        cli.main(["run", str(valid), *out, "--integrity", "shared-user"])
-    assert seen["integrity"] == "shared-user" and seen["sandbox"].name == "none"
+    for given, name in (([], "none"), (["--sandbox", "systemd"], "systemd")):
+        with pytest.raises(SystemExit):
+            cli.main(["run", str(valid), *out, *given])
+        assert seen["sandbox"].name == name
     with pytest.raises(SystemExit):  # argparse refuses a sandbox it does not know
         cli.main(["run", str(valid), *out, "--sandbox", "docker"])
 
@@ -299,7 +264,7 @@ def test_cli_stage_maps_to_run_submission(
     monkeypatch.setattr(cli, "run_submission", fake_run)
     if "install" not in stages:
         _raw_for(valid, out)  # what the install stage left
-    args = ["run", str(valid), "--out", str(out), "--integrity", "shared-user", *given]
+    args = ["run", str(valid), "--out", str(out), *given]
     if "compare" in stages:
         with pytest.raises(SystemExit):
             cli.main(args)
@@ -331,7 +296,7 @@ def _raw_for(valid: Path, out: Path, sandbox: str = "none") -> None:
     raw.mkdir(parents=True)
     sub = load_submission(valid)
     (raw / "submission.json").write_text(json.dumps(sub.to_json()), encoding="utf-8")
-    run = {"integrity": "shared-user", "sandbox": sandbox}
+    run = {"integrity": "local", "sandbox": sandbox}
     (raw / "run.json").write_text(json.dumps(run), encoding="utf-8")
 
 
@@ -341,7 +306,7 @@ def test_cli_stage_refuses_a_raw_directory_of_another_submission(
     out = tmp_path / "o"
     _raw_for(valid, out)
     args = ["run", str(valid), "--out", str(out), "--stage", "execute", "--sizes", "1000"]
-    assert cli.main([*args, "--integrity", "shared-user"]) == 2  # --sizes changes the hash
+    assert cli.main(args) == 2  # --sizes changes the hash
     err = capsys.readouterr().err
     assert "different submission" in err and "Traceback" not in err
 
@@ -350,7 +315,7 @@ def test_cli_stage_refuses_a_different_sandbox(valid: Path, tmp_path: Path, caps
     out = tmp_path / "o"
     _raw_for(valid, out, sandbox="systemd")
     args = ["run", str(valid), "--out", str(out), "--stage", "execute"]
-    assert cli.main([*args, "--integrity", "shared-user"]) == 2
+    assert cli.main(args) == 2
     assert "--sandbox" in capsys.readouterr().err
 
 
@@ -366,7 +331,7 @@ def test_cli_stage_keeps_the_traceback_of_a_real_error(
     monkeypatch.setattr(cli, "run_submission", broken)
     args = ["run", str(valid), "--out", str(out), "--stage", "execute"]
     with pytest.raises(ValueError, match="a bug inside"):
-        cli.main([*args, "--integrity", "shared-user"])
+        cli.main(args)
     with pytest.raises(ValueError, match="a bug inside"):
         cli.main(["run", str(valid), "--out", str(out), "--stage", "compare"])
 
@@ -390,9 +355,7 @@ def test_cli_an_output_path_that_cannot_be_a_directory_is_a_usage_error(
 ) -> None:
     taken = tmp_path / "file"
     taken.write_text("mine", encoding="utf-8")
-    generated = ["data", "cross_section/v1", "--size", "1000", "--seed", "1"]
-    for args in (["run", str(valid)], generated):
-        assert cli.main([*args, "--out", str(taken)]) == 2
-        err = capsys.readouterr().err
-        assert "cannot use" in err and "Traceback" not in err
+    assert cli.main(["run", str(valid), "--out", str(taken)]) == 2
+    err = capsys.readouterr().err
+    assert "cannot use" in err and "Traceback" not in err
     assert taken.read_text(encoding="utf-8") == "mine"

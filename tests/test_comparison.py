@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 from runs import LSTSQ, py_side, submission
 
-import pyquivalent.comparison as comparison_mod
 from pyquivalent.comparison import _Comparison
 from pyquivalent.config import Limits
 from pyquivalent.frame import Column, Frame, write_tables
@@ -40,10 +39,9 @@ def test_self_agreement_counts_missing_and_infinite_cells(tmp_path: Path) -> Non
         "p0/first": _se_frame([0.1, 0.2, 0.3]),
         "p0/variant_1": _se_frame([0.1, 0.0, np.inf], [False, True, False]),
     })  # fmt: skip
-    sa = cmp.self_agreement("a", [_proc("p0/first", ("p0/variant_1",), same=False)], None)
+    sa = cmp.self_agreement("a", [_proc("p0/first", ("p0/variant_1",), same=False)])
     assert sa == {
         "varied": True, "min_digits": "-inf", "mismatches": 0, "not_comparable": 1,
-        "variants": 1, "processes": 1,
     }  # fmt: skip
 
 
@@ -52,7 +50,7 @@ def test_self_agreement_aligns_processes_that_differ(tmp_path: Path) -> None:
         "p0/first": _se_frame([0.1, 0.2, 0.3]),
         "p1/first": _se_frame([0.1, 0.2, 0.3 + 3e-12]),
     })  # fmt: skip
-    sa = cmp.self_agreement("a", [_proc("p0/first"), _proc("p1/first")], None)
+    sa = cmp.self_agreement("a", [_proc("p0/first"), _proc("p1/first")])
     assert sa is not None and sa["varied"] is True
     assert sa["min_digits"] == pytest.approx(11.0, abs=0.1) and sa["not_comparable"] == 0
 
@@ -117,37 +115,11 @@ def test_resolved_matches_local_refs_by_name_and_never_shows_a_path() -> None:
         assert "/" not in p["name"] and "\\" not in p["name"]
 
 
-def test_identical_processes_reuse_the_full_self_comparison(tmp_path: Path, monkeypatch) -> None:
-    """Bit-identical outputs are aligned once, with the base itself, and every identical
-    process reuses that result: 16 digits only where the full path gives 16."""
-    calls: list[int] = []
-    real = comparison_mod.self_agreement
-
-    def counted(*args, **kwargs):
-        calls.append(1)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(comparison_mod, "self_agreement", counted)
+def test_identical_processes_do_not_vary(tmp_path: Path) -> None:
     frame = _se_frame([0.1, 0.2, 0.3])
-    cmp = _out(tmp_path / "plain", {f"p{i}/first": frame for i in range(3)})
-    sa = cmp.self_agreement("a", [_proc(f"p{i}/first") for i in range(3)], None)
-    assert calls == [1]  # one alignment of the base with itself, reused
-    assert sa == {
-        "varied": False, "min_digits": 16.0, "mismatches": 0, "not_comparable": 0,
-        "variants": 0, "processes": 3,
-    }  # fmt: skip
-    dup = Frame("result", (
-        Column("term", "string", np.array([0, 0], dtype=np.int32), None, ("x1",)),
-        Column("estimate", "float64", np.array([1.0, 2.0])),
-    ))  # fmt: skip
-    cmp = _out(tmp_path, {f"p{i}/first": dup for i in range(3)})
-    base = cmp.tables("p0/first")  # as the size step read it already: not read again
-    sa = cmp.self_agreement("a", [_proc(f"p{i}/first") for i in range(3)], base)
-    assert sa is not None and sa["min_digits"] is None  # keys not unique: blocked, not 16
-    text = Frame("result", (
-        Column("term", "string", np.array([0], dtype=np.int32), None, ("x1",)),
-        Column("note", "string", np.array([0], dtype=np.int32), None, ("same",)),
-    ))  # fmt: skip
-    cmp = _out(tmp_path / "text", {f"p{i}/first": text for i in range(2)})
-    sa = cmp.self_agreement("a", [_proc(f"p{i}/first") for i in range(2)], None)
-    assert sa is not None and sa["min_digits"] is None  # nothing numeric: no digits
+    cmp = _out(tmp_path, {f"p{i}/first": frame for i in range(3)})
+    sa = cmp.self_agreement("a", [_proc(f"p{i}/first") for i in range(3)])
+    assert sa == {"varied": False, "min_digits": None, "mismatches": 0, "not_comparable": 0}
+    assert cmp.self_agreement("a", [_proc(None)]) is None  # no output at all
+    lost = cmp.self_agreement("a", [_proc("p0/first"), _proc("gone/first")])
+    assert lost is not None and lost["varied"] is False  # what cannot be read is no evidence

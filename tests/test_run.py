@@ -52,18 +52,13 @@ def test_python_vs_python_end_to_end(py_run) -> None:
     assert head["column"] == "estimate" and head["digits"] >= 10
     assert s["speed"] is not None and len(s["speed"]["a"]["per_call_ns"]) >= 6
     assert s["speed"]["pairs"] == 2
-    # batch copies are bounded by the data's size (3 float64 columns of 1000 rows)
-    cap = (512 * 2**20) // (3 * 8 * 1000)
-    assert s["speed"]["protocol"]["batch_k_cap"] == {"a": cap, "b": cap}
-    assert s["speed"]["protocol"]["batch_k_capped"] == {"a": False, "b": False}
     assert s["outcomes"] == []
     for side in "ab":
         x = s["sides"][side]
         assert x["status"] == "ok" and x["error"] is None
         assert len(x["startup_ns"]) == 2 and len(x["first_call_ns"]) == 2
-        assert x["modified_input"] is False
         assert x["self_agreement"] == {
-            "varied": False, "min_digits": 16.0, "variants": 0, "processes": 2,
+            "varied": False, "min_digits": None,
             "mismatches": 0, "not_comparable": 0,
         }  # fmt: skip
         assert s["extracts"][side]["result"]["columns"] == ["term", "estimate"]
@@ -418,13 +413,6 @@ os._exit(3)
     assert rec["sizes"][0]["sides"]["a"]["status"] == "ok"
 
 
-def test_integrity_must_be_a_known_level(tmp_path: Path) -> None:
-    sub = submission(py_side(LSTSQ), py_side(LSTSQ))
-    with pytest.raises(ValueError, match="integrity"):
-        run_submission(sub, tmp_path / "out", integrity="trusted")
-    assert not (tmp_path / "out").exists()
-
-
 def test_a_csv_file_against_known_values(tmp_path: Path) -> None:
     known = """
 import pandas as pd
@@ -481,11 +469,11 @@ def run(data):
     assert "stochastic_monte_carlo" in s["outcomes"]
     # a seeded stochastic side repeats itself; B's output drifts from call to call
     assert s["sides"]["a"]["self_agreement"] == {
-        "varied": False, "min_digits": None, "variants": 0, "processes": 1,
+        "varied": False, "min_digits": None,
         "mismatches": 0, "not_comparable": 0,
     }  # fmt: skip
     sb = s["sides"]["b"]["self_agreement"]
-    assert sb["varied"] is True and sb["variants"] == 3 and sb["processes"] == 1
+    assert sb["varied"] is True
     assert sb["not_comparable"] == 0
     # a variant is the last result of a batch of k calls, so the drift is k x 1e-9
     assert 3.0 < sb["min_digits"] < 9.0
@@ -521,23 +509,7 @@ def test_classify_worker_failures() -> None:
     assert (status, err["kind"]) == ("load_error", "FileNotFoundError")
 
 
-# ---------------------------------------------------------------- integrity
-
-
-def test_integrity_follows_the_sandbox() -> None:
-    from pyquivalent.run import derive_integrity
-    from pyquivalent.sandbox import Sandbox, SystemdSandbox
-
-    plain, units = Sandbox(), SystemdSandbox()
-    assert derive_integrity(None, plain) == "local"
-    assert derive_integrity("shared-user", plain) == "shared-user"
-    assert derive_integrity("local", plain) == "local"
-    assert derive_integrity(None, units) == "isolated-users"
-    assert derive_integrity("isolated-users", units) == "isolated-users"
-    with pytest.raises(ValueError, match="--sandbox systemd"):
-        derive_integrity("isolated-users", plain)  # cannot be claimed without units
-    with pytest.raises(ValueError, match="isolated-users"):
-        derive_integrity("shared-user", units)
+# ---------------------------------------------------------------- the sandbox
 
 
 def test_execute_stage_refuses_another_sandbox(tmp_path: Path) -> None:
@@ -570,5 +542,5 @@ def test_a_new_run_removes_the_old_raw_through_the_sandbox(tmp_path: Path) -> No
     (out / "raw").mkdir(parents=True)
     (out / "raw" / "run.json").write_text("{}", encoding="utf-8")
     sub = submission(py_side(LSTSQ), py_side(LSTSQ))
-    run_mod._start_run(sub, out, "local", Recording())
+    run_mod._start_run(sub, out, Recording())
     assert removed == [out / "raw"]

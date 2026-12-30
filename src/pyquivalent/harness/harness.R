@@ -18,8 +18,7 @@
 # surrogate pairs above the BMP), flushed per line. User code runs under
 # sink(stderr(), type = "output"), so print(), cat() and writeLines() (whose stdout() is
 # then the sink) land on stderr, as message() and warnings already do. Commands are read
-# one line at a time from file("stdin"), opened once; CRLF is accepted, blank lines are
-# skipped, and EOF exits with status 0.
+# one line at a time from file("stdin"), opened once; EOF exits with status 0.
 #
 # Limitations (base R cannot redirect file descriptors):
 # - child processes (system(), system2()) and compiled code writing to C stdout reach the
@@ -166,10 +165,6 @@ message_event <- function(phase, kind, message, traceback = NULL) {
   event
 }
 
-protocol_error <- function(message) {
-  list(event = "error", phase = "protocol", message = message, traceback = NULL)
-}
-
 # Runs expr with R-level output on stderr; restores the sink stack afterwards.
 with_diverted <- function(expr) {
   depth <- sink.number()
@@ -265,36 +260,14 @@ to_json <- function(x) {
 write_text <- function(text, path) writeBin(charToRaw(enc2utf8(text)), path)
 
 
-# ---------------------------------------------------------------- commands
-
-# One command line: a single call list(...) whose arguments are constants (no calls), as
-# frame.r_literal writes it. Only the engine writes stdin, as it writes job.R.
-read_command <- function(line) {
-  e <- parse(text = line, keep.source = FALSE)
-  if (length(e) != 1L || !is_call_to(e[[1L]], "list")) stop("a command is one list(...) call")
-  args <- as.list(e[[1L]])[-1L]
-  if (any(vapply(args, function(a) is.call(a) || is.name(a), logical(1L)))) {
-    stop("command arguments must be constants")
-  }
-  eval(e[[1L]], baseenv())
-}
-
-
 # ---------------------------------------------------------------- pyq-frame reading
 
+# The value of a file, or of a line, that holds one R expression written by the engine.
 eval_file <- function(path) {
-  if (!file.exists(path)) fail("cannot read ", path, ": no such file")
-  exprs <- parse(file = path, keep.source = FALSE, encoding = "UTF-8")
-  if (length(exprs) != 1L) fail(path, " must hold exactly one R expression")
-  eval(exprs[[1L]], baseenv())
+  eval(parse(file = path, keep.source = FALSE, encoding = "UTF-8")[[1L]], baseenv())
 }
 
-safe_file <- function(dir, name) {
-  if (!is_string(name) || name %in% c("", ".", "..") || grepl("[/\\\\]", name)) {
-    fail("invalid file name in manifest: ", paste(format(name), collapse = " "))
-  }
-  file.path(dir, name)
-}
+eval_line <- function(line) eval(parse(text = line, keep.source = FALSE)[[1L]], baseenv())
 
 check_size <- function(path, expected) {
   size <- file.size(path)
@@ -305,17 +278,15 @@ check_size <- function(path, expected) {
 }
 
 read_column <- function(col, dir, n) {
-  name <- col[["name"]]
   type <- col[["type"]]
-  if (!is_string(name) || !is_string(type)) fail("malformed column entry in ", dir)
   mask <- NULL
   if (!is.null(col[["mask"]])) {
-    path <- safe_file(dir, col[["mask"]])
+    path <- file.path(dir, col[["mask"]])
     check_size(path, n)
     mask <- readBin(path, "raw", n = n) != as.raw(0L)
   }
   masked <- if (is.null(mask)) logical(n) else mask
-  path <- safe_file(dir, col[["file"]])
+  path <- file.path(dir, col[["file"]])
   if (type %in% c("float64", "datetime")) {
     check_size(path, n * 8)
     v <- readBin(path, "double", n = n, size = 8L, endian = "little")
@@ -329,24 +300,16 @@ read_column <- function(col, dir, n) {
     v[masked] <- NA
     return(v)
   }
-  if (!(type %in% c("int32", "category", "string", "date"))) {
-    fail(sprintf("column '%s' has unknown type '%s'", name, type))
-  }
   check_size(path, n * 4)
   v <- readBin(path, "integer", n = n, size = 4L, endian = "little")
-  int_min <- is.na(v) & !masked  # the bit pattern of -2^31 is R's NA_integer_
   if (type %in% c("category", "string")) {
-    labels <- col[["labels"]]
-    if (is.null(labels)) labels <- character(0)
-    if (!is.character(labels)) fail(sprintf("column '%s': labels must be strings", name))
-    if (any(int_min) || any(!masked & !is.na(v) & (v < 0L | v >= length(labels)))) {
-      fail(sprintf("column '%s': code out of range", name))
-    }
+    labels <- as.character(col[["labels"]])
     v[masked] <- NA_integer_
     if (type == "string") return(labels[v + 1L])
     cls <- if (isTRUE(col[["ordered"]])) c("ordered", "factor") else "factor"
     return(structure(v + 1L, levels = labels, class = cls))
   }
+  int_min <- is.na(v) & !masked  # the bit pattern of -2^31 is R's NA_integer_
   if (any(int_min)) {
     v <- as.double(v)
     v[int_min] <- INT32_MIN
@@ -358,16 +321,8 @@ read_column <- function(col, dir, n) {
 
 read_frame <- function(dir) {
   m <- eval_file(file.path(dir, "manifest.R"))
-  if (!is.list(m) || !identical(m[["format"]], FORMAT) || !identical(as.numeric(m[["version"]]), 1)) {
-    fail(dir, " is not a pyq-frame version 1")
-  }
-  n <- m[["nrows"]]
-  if (!is.numeric(n) || length(n) != 1L || is.na(n) || n < 0 || n != round(n)) {
-    fail("malformed manifest in ", dir)
-  }
-  n <- as.integer(n)
+  n <- as.integer(m[["nrows"]])
   cols <- m[["columns"]]
-  if (!is.list(cols)) fail("malformed manifest in ", dir)
   data <- lapply(cols, read_column, dir = dir, n = n)
   names(data) <- vapply(cols, function(col) enc2utf8(col[["name"]]), "")
   attr(data, "row.names") <- .set_row_names(n)
@@ -718,7 +673,6 @@ start_session <- function(job_path) {
   s$variant_root <- dirname(echo_dir)
   s$first <- NULL
   s$variants <- 0L
-  s$input_checked <- FALSE
   s$warnings_seen <- character(0)
   s$warnings_new <- character(0)
   s$warnings_capped <- FALSE
@@ -754,14 +708,6 @@ start_session <- function(job_path) {
   s
 }
 
-# TRUE if the copy the function received no longer converts like the master copy.
-input_modified <- function(s, copy) {
-  if (identical(copy, s$master, num.eq = FALSE)) return(FALSE)
-  got <- tryCatch(convert_result(copy)[[1L]]$columns, error = function(e) NULL)
-  if (is.null(got)) return(TRUE)
-  !identical(got, convert_result(s$master)[[1L]]$columns, num.eq = FALSE)
-}
-
 # Notes a warning raised during a call or extract(): its text once per process, cut to
 # WARNING_CHARS, at most MAX_WARNINGS texts. R still prints it (options(warn = 1)); a
 # warning the side's code muffles (suppressWarnings) never reaches this handler.
@@ -794,19 +740,8 @@ take_warnings <- function(s) {
   new
 }
 
-session_call <- function(s, cmd) {
-  n <- cmd[["n"]]
-  if (!is.numeric(n) || length(n) != 1L || is.na(n) || n != round(n) || n < 1 ||
-      n > INT32_MAX) {
-    return(protocol_error("'n' must be a positive integer"))
-  }
-  n <- as.integer(n)
-  save <- if ("save" %in% names(cmd)) cmd[["save"]] else ""
-  if (!is_string(save)) return(protocol_error("'save' must be a string"))
-
+session_call <- function(s, n, save) {
   master <- s$master
-  # The name `copies` is relied on by tests/test_harness_r.py::test_r_modified_input_detected,
-  # which replaces this binding from user code to simulate a by-reference modification.
   copies <- vector("list", n)
   for (i in seq_len(n)) copies[[i]] <- unserialize(serialize(master, NULL))
   rm(master)
@@ -838,11 +773,6 @@ session_call <- function(s, cmd) {
   timed <- with_diverted(guarded(noting_warnings(s, thunk)))
   if (inherits(timed, "pyq_failure")) return(error_event("call", "exception", timed))
 
-  modified <- NULL  # checked before extract runs: what extract does is not the call's
-  if (!s$input_checked) {
-    s$input_checked <- TRUE
-    modified <- input_modified(s, copies[[1L]])
-  }
   extract_ns <- NULL
   phase <- "call"
   prefix <- ""
@@ -889,7 +819,7 @@ session_call <- function(s, cmd) {
     variant_dir <- target
   }
   list(event = "result", wall_ns = timed$wall, extract_ns = extract_ns,
-       same_as_first = same, variant_dir = variant_dir, modified_input = modified,
+       same_as_first = same, variant_dir = variant_dir,
        warnings = json_array(take_warnings(s)), warnings_capped = s$warnings_capped)
 }
 
@@ -914,26 +844,11 @@ cmd_run <- function(job_path) {
   repeat {
     line <- readLines(input, n = 1L, encoding = "UTF-8", warn = FALSE)
     if (!length(line)) return(0L)  # the engine closed stdin
-    line <- trimws(line)
-    if (!nzchar(line)) next
-    cmd <- tryCatch(read_command(line), error = function(e) e)
-    if (inherits(cmd, "error")) {
-      emit(protocol_error(paste0("command is not an R list literal: ", conditionMessage(cmd))))
-      next
-    }
-    name <- if (is.list(cmd) && !is.null(names(cmd))) cmd[["cmd"]] else NULL
-    if (is_string(name) && name == "exit") {
-      emit(list(event = "bye"))
-      return(0L)
-    }
-    if (is_string(name) && name == "call") {
-      event <- guarded(function() session_call(session, cmd))
-      if (inherits(event, "pyq_failure")) event <- error_event("call", "harness", event)
-      emit(event)
-      next
-    }
-    shown <- if (is_string(name)) paste0("'", name, "'") else to_json(name)
-    emit(protocol_error(paste0("unknown command ", shown)))
+    cmd <- eval_line(line)
+    if (cmd[["cmd"]] == "exit") return(0L)
+    event <- guarded(function() session_call(s = session, n = cmd[["n"]], save = cmd[["save"]]))
+    if (inherits(event, "pyq_failure")) event <- error_event("call", "harness", event)
+    emit(event)
   }
 }
 

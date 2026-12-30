@@ -87,10 +87,8 @@ def test_start_call_stop(workers, work, monkeypatch) -> None:
     assert ready.timer_resolution_ns > 0
     r1 = w.call(3, save=work / "out", timeout_s=60)
     assert r1.wall_ns > 0 and r1.same_as_first is True
-    assert r1.modified_input is False
     assert (work / "out" / "outputs.json").exists()
-    r2 = w.call(1, save=None, timeout_s=60)
-    assert r2.modified_input is None
+    w.call(1, save=None, timeout_s=60)
     w.stop()
     assert calls == []
     assert w._proc is not None and w._proc.poll() is not None
@@ -288,7 +286,6 @@ sys.stderr.flush()
 for line in sys.stdin:
     cmd = json.loads(line)
     if cmd["cmd"] == "exit":
-        print("@@PYQ@@ " + json.dumps({"event": "bye"}))
         break
 """
 
@@ -339,7 +336,7 @@ def test_r_worker(workers, work, rscript) -> None:
     ready = w.start(120)
     assert ready.startup_ns > 0
     r = w.call(2, save=work / "rout", timeout_s=120)
-    assert r.wall_ns > 0 and r.modified_input is False
+    assert r.wall_ns > 0
     assert (work / "rout" / "outputs.json").exists()
     w.stop()
     assert (work / "w" / "job.R").read_text(encoding="ascii").startswith("list(")

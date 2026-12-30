@@ -7,7 +7,7 @@ A record and its environment manifests are published, so they never hold a local
   is recorded as ``"source": "local"`` with only its ``basename``. Credentials in a
   remote URL are replaced by ``***``.
 - **Manifests.** ``publish_manifest`` reduces package sources as above, the requested refs
-  as in the submission (``public_ref``) and threadpoolctl's library paths to file names,
+  as in the submission (``public_ref``),
   then passes every string through the run's ``Scrubber``. The published hash is the hash
   of this published manifest, so equal environments share one file.
 - **The submission.** ``public_submission`` keeps only the basename of a local CSV file
@@ -133,11 +133,6 @@ def publish_manifest(
         lang = str(out.get("language") or "")
         out["requested"] = [public_ref(r, lang) if isinstance(r, str) else r
                             for r in out["requested"]]  # fmt: skip
-    pools = out.get("threadpool_info")
-    if isinstance(pools, list):
-        for pool in pools:
-            if isinstance(pool, dict) and isinstance(pool.get("filepath"), str):
-                pool["filepath"] = basename(pool["filepath"])
     return _scrub_all(out, scrub)
 
 

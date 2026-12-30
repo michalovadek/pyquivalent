@@ -92,7 +92,6 @@ class Fake:
     per_call_ns: int = 1_000_000  # what the harness reports per call
     sleep_s: float = 0.0  # time spent per call of a batch
     start_sleep_s: float = 0.0
-    stop_sleep_s: float = 0.0
     fail_at: tuple[str, int] | None = None  # ("start", 0) or ("call", <call number>)
     exc: type[Exception] = WorkerError
     stall_at: int | None = None  # this call takes stall_s instead of sleep_s * n
@@ -153,13 +152,11 @@ class Fake:
             wall_ns=n * per_call,
             same_as_first=variant is None,
             variant_dir=variant,
-            modified_input=(self.side == "b") if number == 1 else None,
             extract_ns=self.extract_ns,
         )
 
     def stop(self) -> None:
         self.log.append((self.side, self.pair, "stop"))
-        self.clock.sleep(self.stop_sleep_s)
         self.stopped = True
 
     def kill_tree(self) -> None:
@@ -202,7 +199,6 @@ def test_measure_samples_and_protocol(tmp_path: Path) -> None:
     assert res.protocol["warmups"] == 2
     assert res.protocol["min_rounds"] == 4
     assert res.protocol["budget_exhausted"] is False
-    assert res.protocol["stop_errors"] == []
 
     for fake in make.made:
         assert fake.stopped and not fake.killed
@@ -423,24 +419,6 @@ def test_measure_budget_capped_timeout_is_not_an_error(
     assert make.fake("a", 0).killed and all(f.stopped for f in make.made)
 
 
-def test_measure_capped_timeout_leaves_room_to_stop(tmp_path: Path, clock: VirtualClock) -> None:
-    # Stopping a pair takes 1 s (measured in pair 0). In pair 1, A's call 5 stalls; its
-    # budget-capped timeout must end 1.5 x 1 s before the deadline, so that stopping the
-    # workers still fits in the budget.
-    # (noisy times never converge, so only the budget ends the rounds)
-    settings = SpeedSettings(pairs=2, warmups=1, min_rounds=3, pause_s=0.0)
-    side = {"sleep_s": 0.01, "per_call_ns": 10_000_000, "noisy": True, "stop_sleep_s": 0.5}
-    stall = {"stall_at": 5, "stall_s": 100.0, "stall_pair": 1}
-    make = Factory(clock, a={**side, **stall}, b=side)
-    t0 = clock.now
-    res = measure(make, settings=settings, budget_s=10.0, outdir=tmp_path)
-    assert res.protocol["budget_exhausted"] is True
-    assert len(res.rounds) == 2 and res.rounds[1] >= 1
-    stalled = make.fake("a", 1)
-    assert stalled.killed and len(stalled.calls) == 5
-    assert clock.now - t0 <= 10.0
-
-
 def test_measure_uncapped_timeout_raises(tmp_path: Path, clock: VirtualClock) -> None:
     # With 1000 s of budget the 30 s timeout is not capped: exceeding it is a real timeout.
     settings = SpeedSettings(pairs=2, warmups=1, min_rounds=1000, pause_s=0.0)
@@ -465,30 +443,6 @@ def test_measure_skips_pairs_that_do_not_fit(tmp_path: Path, clock: VirtualClock
     assert res.rounds == [2]  # one round has no spread, so the t rule needs two
     assert res.protocol["budget_exhausted"] is True
     assert len(make.made) == 2
-
-
-def test_measure_counts_stop_time_in_the_pair_cost(tmp_path: Path, clock: VirtualClock) -> None:
-    # Stopping takes 2 s per pair (1 s per worker), everything else is instant. A second
-    # pair cannot fit in the 1 s left after the first, so it must not be started.
-    settings = SpeedSettings(pairs=3, warmups=1, min_rounds=1, pause_s=0.0)
-    make = Factory(clock, a={"stop_sleep_s": 1.0}, b={"stop_sleep_s": 1.0})
-    t0 = clock.now
-    res = measure(make, settings=settings, budget_s=3.0, outdir=tmp_path)
-    assert clock.now - t0 <= 3.0
-    assert res.pairs == 1 and res.rounds == [2]
-    assert res.protocol["budget_exhausted"] is True
-
-
-def test_measure_reserves_stop_time_for_the_last_pair(tmp_path: Path, clock: VirtualClock) -> None:
-    # Stopping takes 1 s per pair. Pair 0 measures it; pair 1's rounds must then leave
-    # 1.5 x 1 s for its own stop, so the run ends within the budget (about 5.5 of 6 s).
-    settings = SpeedSettings(pairs=2, warmups=1, min_rounds=3, pause_s=0.0)
-    side = {"sleep_s": 0.02, "per_call_ns": 20_000_000, "noisy": True, "stop_sleep_s": 0.5}
-    make = Factory(clock, a=side, b=side)
-    t0 = clock.now
-    res = measure(make, settings=settings, budget_s=6.0, outdir=tmp_path)
-    assert res.pairs == 2
-    assert clock.now - t0 <= 6.0
 
 
 @pytest.mark.parametrize(("side", "exc"), [("a", WorkerError), ("b", WorkerCrashed)])
@@ -538,10 +492,6 @@ def test_measure_keeps_result_when_stop_fails(tmp_path: Path) -> None:
 
     res = measure(make, settings=FAST, budget_s=100, outdir=tmp_path)
     assert res.rounds == [4, 4]
-    assert res.protocol["stop_errors"] == [
-        {"side": "a", "pair": 0, "message": "OSError: stop failed"},
-        {"side": "a", "pair": 1, "message": "OSError: stop failed"},
-    ]
     assert all(f.killed for f in made if f.side == "a")
 
 
@@ -613,13 +563,9 @@ def test_measure_caps_batches_by_data_size(tmp_path: Path) -> None:
     # 1 us per call asks for k = 10,000 copies; A's data allows 3, B has no cap
     make = Factory(a={"per_call_ns": 1_000, "batch_cap": 3}, b={"per_call_ns": 1_000})
     res = measure(make, settings=FAST, budget_s=100, outdir=tmp_path)
-    assert res.protocol["batch_k_cap"] == {"a": 3, "b": None}
-    assert res.protocol["batch_k_capped"] == {"a": True, "b": False}
     assert res.protocol["batch_k"] == {"a": [3, 3], "b": [K_CAP, K_CAP]}
     assert all(c["n"] <= 3 for f in make.made if f.side == "a" for c in f.calls)
-    # a cap above the calibrated k is recorded but does not bind
+    # a cap above the calibrated k does not bind
     loose = Factory(a={"per_call_ns": 1_000_000, "batch_cap": 50}, b={"per_call_ns": 1_000_000})
     res = measure(loose, settings=FAST, budget_s=100, outdir=tmp_path / "loose")
-    assert res.protocol["batch_k_cap"] == {"a": 50, "b": None}
-    assert res.protocol["batch_k_capped"] == {"a": False, "b": False}
     assert res.protocol["batch_k"]["a"] == [10, 10]

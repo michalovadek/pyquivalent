@@ -344,7 +344,7 @@ class _Execution:
                 st.procs[other] = []
                 self.single(other, st)
             return None
-        return record.speed_json(res, scrub=self.scrub)
+        return record.speed_json(res)
 
     def sweep(self, st: _Size) -> None:
         """After every process of the size has ended: take their output back from the
@@ -367,13 +367,11 @@ class _Execution:
         echo, first = out / "echo", out / "first"
         return {
             "pair": p.pair,
-            "timer_resolution_ns": r.timer_resolution_ns if r else None,
             "startup_ns": r.startup_ns if r else None,
             "data_load_ns": r.data_load_ns if r else None,
             "code_load_ns": r.code_load_ns if r else None,
             "first_call_ns": f.wall_ns if f else None,
             "extract_ns": f.extract_ns if f else None,
-            "modified_input": f.modified_input if f else None,
             # scrubbed like error messages, then cut again (a replacement can be longer)
             "warnings": [cut_warning(self.scrub(w) or "") for w in p.warnings],
             "warnings_capped": p.warnings_capped,

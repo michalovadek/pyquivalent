@@ -1,30 +1,20 @@
-"""Run orchestration: ``pyquivalent run submission.toml``.
-
-``run_submission`` runs any of three stages:
+"""Run orchestration: the stages of ``pyquivalent run``.
 
 1. **install** starts a new run (a fresh ``raw/`` with the run's identity and the
-   normalised submission) and builds both sides' environments into ``raw/envs.json``.
-   An ``InstallError`` (the side's packages or its named interpreter) makes that side
-   ``install_failed``, and the other side still runs. A missing tool (uv, Rscript) is a
-   configuration problem of the machine, raised as ``InfraError``; ``InfraError`` (also
-   an outage) is never recorded and propagates. Error messages and log tails are
-   scrubbed of local paths (``raw.Scrubber``). Two sides that ask for the same
-   environment share one build.
+   normalised submission) and builds both sides' environments into ``raw/envs.json``. An
+   ``InstallError`` (the side's packages or its named interpreter) makes that side
+   ``install_failed``, and the other side still runs. An ``InfraError`` (an outage, or a
+   missing uv or Rscript) is never recorded and propagates.
 2. **execute** runs every size (``execute``).
 3. **compare** builds the record from ``raw/`` alone (``comparison``).
 
 Each stage reads only ``raw/`` (see ``raw`` for the layout), so the stages can run in
-separate processes or on separate machines.
+separate processes or on separate machines, given the same submission and, for the first
+two, the same sandbox.
 
-A run has trigger ``"local"`` (the registry stamps its own). Its idempotency key is
+A run has trigger ``local`` and the integrity ``isolated-users`` if its sandbox runs each
+side as its own OS user, else ``local``; the registry stamps its own. The idempotency key is
 ``sha256(content hash + trigger + UTC date + OS)``.
-
-**Integrity** follows from the sandbox (``derive_integrity``): with each side's processes
-started as systemd units of its own user (``SystemdSandbox``) it is ``isolated-users``,
-which cannot be claimed otherwise; without isolation it is ``local`` (the default) or
-``shared-user``. ``run.json`` records the integrity and the sandbox at the install stage. A
-later stage run separately must be given the same submission, and ``execute`` the same
-sandbox; a different ``integrity`` does not change the recorded one.
 """
 
 from __future__ import annotations
@@ -36,7 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import __version__, record
+from . import __version__
 from .comparison import compare_stage
 from .config import Limits, SpeedSettings, cache_dir
 from .envs import InfraError, InstallError, asof, build_environment
@@ -56,8 +46,6 @@ from .sandbox import Sandbox
 from .submission import Submission
 
 STAGES = ("install", "execute", "compare")
-INTEGRITY = "local"  # record.INTEGRITY_LEVELS lists the others
-ISOLATED = "isolated-users"
 
 
 class StageError(ValueError):
@@ -66,28 +54,7 @@ class StageError(ValueError):
     sandbox. A usage error."""
 
 
-def derive_integrity(requested: str | None, sandbox: Sandbox) -> str:
-    """The record's integrity level from the sandbox (see the module docstring);
-    ValueError for a level the sandbox does not support."""
-    if requested is not None and requested not in record.INTEGRITY_LEVELS:
-        levels = ", ".join(record.INTEGRITY_LEVELS)
-        raise ValueError(f"unknown integrity level {requested!r}; choose from {levels}")
-    if not sandbox.isolated:
-        if requested == ISOLATED:
-            raise ValueError(
-                f"integrity {ISOLATED!r} needs each side to run as its own OS user, in "
-                "systemd units (--sandbox systemd)"
-            )
-        return requested or INTEGRITY
-    if requested not in (None, ISOLATED):
-        raise ValueError(
-            f"sides running in the {sandbox.name} sandbox make the integrity {ISOLATED!r}, "
-            f"not {requested!r}"
-        )
-    return ISOLATED
-
-
-def _start_run(sub: Submission, out_dir: Path, integrity: str, sandbox: Sandbox) -> None:
+def _start_run(sub: Submission, out_dir: Path, sandbox: Sandbox) -> None:
     """A fresh raw/ with the run's identity and the normalised submission."""
     raw = out_dir / "raw"
     if raw.exists():
@@ -103,7 +70,7 @@ def _start_run(sub: Submission, out_dir: Path, integrity: str, sandbox: Sandbox)
         "id": f"{started:%Y%m%dT%H%M%SZ}-{secrets.token_hex(3)}",
         "started": started.isoformat(timespec="seconds").replace("+00:00", "Z"),
         "trigger": "local",
-        "integrity": integrity,
+        "integrity": "isolated-users" if sandbox.isolated else "local",
         "sandbox": sandbox.name,
         "idempotency_key": "sha256:" + hashlib.sha256(blob.encode("utf-8")).hexdigest(),
         "pyquivalent_version": __version__,
@@ -170,7 +137,6 @@ def run_submission(
     *,
     limits: Limits = Limits(),  # noqa: B008 - frozen dataclass
     speed: SpeedSettings = SpeedSettings(),  # noqa: B008 - frozen dataclass
-    integrity: str | None = None,
     stages: tuple[str, ...] = STAGES,
     sandbox: Sandbox | None = None,
 ) -> Path:
@@ -180,15 +146,13 @@ def run_submission(
     environments. ``execute`` measures every size. ``compare`` reads ``raw/`` only and
     writes ``out_dir/record.json``. Returns the record's path when ``compare`` ran,
     otherwise ``out_dir/raw``. Raises ``InfraError`` on a network or service outage.
-    ``sandbox`` starts every side process (default: none, as the current user);
-    ``integrity`` is the record's integrity level, derived from the sandbox when None
-    (``derive_integrity``). A stage that cannot go on in ``out_dir`` raises ``StageError``.
+    ``sandbox`` starts every side process (default: none, as the current user). A stage
+    that cannot go on in ``out_dir`` raises ``StageError``.
     """
     unknown = [s for s in stages if s not in STAGES]
     if unknown:
         raise ValueError(f"unknown stages {unknown}; choose from {', '.join(STAGES)}")
     sandbox = sandbox if sandbox is not None else Sandbox()
-    level = derive_integrity(integrity, sandbox)
     if sandbox.isolated:
         # The sides share a group with the work directory (to read it): nothing the runner
         # writes may be writable by that group, whatever umask the caller left.
@@ -196,7 +160,7 @@ def run_submission(
     out_dir = Path(out_dir).resolve()
     raw = out_dir / "raw"
     if "install" in stages:
-        _start_run(sub, out_dir, level, sandbox)
+        _start_run(sub, out_dir, sandbox)
         _install(out_dir, sandbox)
     else:
         if not (raw / "run.json").is_file():

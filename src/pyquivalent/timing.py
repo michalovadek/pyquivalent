@@ -8,44 +8,19 @@ call never starts while the other side's thread pool is still busy. A sample is 
 of k calls: its time over k is one entry of the side's ``per_call_ns``.
 
 A pair stops once it has ``min_rounds`` rounds and the t half-width of its log ratios of
-B's time to A's, ``t(0.975, n-1) * sd / sqrt(n)`` over n rounds, is below
-``target_halfwidth``, once it has ``max_rounds`` rounds when that is set (``--quick``: 3,
-whatever the precision), or when its share of the budget runs out. The ratios decide only
-how long to measure.
+B's time to A's is below ``target_halfwidth``, once it has ``max_rounds`` rounds when that
+is set (``--quick``: 3, whatever the precision), or when its share of the budget runs out.
+The ratios decide only how long to measure.
 
-Budget (``budget_s`` covers both sides, every pair, one size; tracked with
-``time.monotonic``):
-
-- Starting a process and the first call each time out after the side's half of the
-  budget, ``budget_s / 2``. Every later call times out after
-  ``max(30 s, 20 x the median warm-up call time x calls in the batch)``, capped by the
-  budget left less 1.5 times the pair's stop time (at least 0.1 s), so that stopping still
-  fits. Exceeding that uncapped timeout raises ``WorkerTimeout``. When the cap was lower,
-  the timeout means the budget ran out: the partial round is dropped, the worker is
-  killed, no further pair runs, and the result so far is returned.
-- A step (a warm-up call, a round, each call within a round, a new pair) starts only if
-  1.5 times its expected duration fits in the budget left; otherwise the pair's rounds, or
-  the pairs, stop and ``protocol["budget_exhausted"]`` is set. A round cut short this way
-  is not counted (its one sample stays in ``per_call_ns``).
-- When the rounds of a pair begin, the time left, less 1.5 times the pair's own stop time
-  (once measured), is split between the pairs still to run, after reserving 1.5 times each
-  later pair's fixed cost (start-up, first calls, warm-ups and stop). If the shares would
-  be too small for ``min_rounds`` rounds each, fewer pairs are run. A new pair starts only
-  if 1.5 times the last pair's fixed cost plus one round fits.
-- A first call longer than ``budget_s / 20`` reduces the protocol to 1 warm-up, 1 pair and
-  3 minimum rounds (``protocol["reduced"]``).
-
-Batch size: k is calibrated (``calibrate_k``), then capped by the worker's ``batch_cap``,
-because a batch holds k fresh copies of the data at once (``worker.batch_cap``: 512 MB
-over the data's size; none for polars). ``protocol["batch_k_cap"]`` records the cap per
-side and ``protocol["batch_k_capped"]`` whether it lowered k.
-
-``pairs`` counts the pairs with rounds; ``rounds`` lists every pair run, zeros included.
-When no round fits at all, ``pairs`` is 0 and ``per_call_ns`` can be empty.
+``budget_s`` covers both sides and every pair of one size. A step (a warm-up call, a round, a
+new pair) starts only if ``HEADROOM`` times its expected duration fits in what is left, and
+the time for rounds is split between the pairs still to run (``share_end``). A call that
+runs into the end of the budget ends the measurement and keeps what was measured; one that
+exceeds its own timeout raises ``WorkerTimeout``. A first call longer than ``budget_s`` x
+``REDUCE_FRACTION`` reduces the protocol (``first_call``).
 
 Worker exceptions propagate after both workers of the pair are stopped (or killed), with an
-attribute ``side`` (``"a"`` or ``"b"``) naming the side that raised. A worker whose stop
-fails after a successful pair is killed and listed in ``protocol["stop_errors"]``.
+attribute ``side`` (``"a"`` or ``"b"``) naming the side that raised.
 """
 
 from __future__ import annotations
@@ -141,8 +116,6 @@ class _SideLog:
     """Everything one side reports, across pairs."""
 
     ks: list[int] = field(default_factory=list)
-    k_cap: int | None = None  # the worker's batch_cap (data size), None for no cap
-    k_capped: bool = False  # the cap lowered k in some pair
     per_call_ns: list[float] = field(default_factory=list)
     extract_ns: list[int] = field(default_factory=list)
 
@@ -210,8 +183,6 @@ class _Measurement:
         self.min_rounds = settings.min_rounds
         self.reduced = False
         self.exhausted = False
-        self.stop_s = 0.0  # the longest time stopping a pair's workers took so far
-        self.stop_errors: list[dict] = []
         self.logs = {s: _SideLog() for s in SIDES}
         # per pair, each round's log ratio of B's time to A's: the stopping rule's input
         self.log_ratios: list[list[float]] = []
@@ -226,13 +197,9 @@ class _Measurement:
         return time.monotonic() + HEADROOM * expected_s <= end
 
     def timeout(self, batch_ns: float) -> tuple[float, bool]:
-        """The timeout for a batch, and whether the budget lowered it.
-
-        The budget cap leaves room to stop the pair: it is the time left less
-        ``HEADROOM x stop_s``, but at least ``MIN_CAPPED_TIMEOUT_S``.
-        """
+        """The timeout for a batch, and whether the budget lowered it."""
         full = max(TIMEOUT_FLOOR_S, TIMEOUT_FACTOR * batch_ns / 1e9)
-        cap = max(self.left() - HEADROOM * self.stop_s, MIN_CAPPED_TIMEOUT_S)
+        cap = max(self.left(), MIN_CAPPED_TIMEOUT_S)
         return min(full, cap), cap < full
 
     def pause(self) -> None:
@@ -253,12 +220,11 @@ class _Measurement:
         return self.result()
 
     def pair(self, p: int) -> tuple[float, float]:
-        """Run pair ``p``; return its fixed cost (setup and stop) and typical round, in s."""
+        """Run pair ``p``; return its fixed cost (setup) and typical round, in s."""
         t0 = time.monotonic()
         workers: dict[Side, Worker] = {}
         self.log_ratios.append([])
         setup_s = round_s = 0.0
-        ok = False
         try:
             for side in SIDES:
                 with _tag(side):
@@ -275,19 +241,21 @@ class _Measurement:
                 for side in SIDES:
                     self.calibrate(side, st[side])
                 setup_s = time.monotonic() - t0
-                round_s = self.rounds(p, setup_s + self.stop_s, st)
+                round_s = self.rounds(p, setup_s, st)
             except _BudgetOut as out:
                 # The call ran into the end of the budget, not into its own timeout: keep
                 # what was measured, kill that worker and run no further pair.
                 workers[out.side].kill_tree()
                 self.exhausted = True
                 self.pairs = p + 1
-            ok = True
         finally:
-            t_stop = time.monotonic()
-            self.stop(p, workers, ok)
-            self.stop_s = max(self.stop_s, time.monotonic() - t_stop)
-        return setup_s + self.stop_s, round_s
+            for worker in workers.values():
+                try:
+                    worker.stop()
+                except Exception:  # what was measured stands, and what is raised is not masked
+                    with suppress(Exception):
+                        worker.kill_tree()
+        return setup_s, round_s
 
     def call(
         self,
@@ -345,20 +313,17 @@ class _Measurement:
             self.settings.min_sample_ns,
             self.settings.resolution_factor,
         )
-        log = self.logs[side]
-        cap = ps.worker.batch_cap
-        log.k_cap = cap
-        if cap is not None and ps.k > cap:
-            ps.k, log.k_capped = cap, True
-        log.ks.append(ps.k)
+        if ps.worker.batch_cap is not None:
+            ps.k = min(ps.k, ps.worker.batch_cap)
+        self.logs[side].ks.append(ps.k)
 
     def share_end(self, p: int, fixed_s: float, round_s: float) -> float:
         """When this pair's rounds must end; may lower the number of pairs.
 
-        The time left, less this pair's stop and each later pair's fixed cost (setup and
-        stop, ``fixed_s``), all with headroom, is split equally between the pairs left.
+        The time left, less each later pair's fixed cost (``fixed_s``) with headroom, is
+        split equally between the pairs left.
         """
-        left = self.left() - HEADROOM * self.stop_s
+        left = self.left()
         m = self.pairs - p  # pairs still to run, this one included
 
         def share(m: int) -> float:
@@ -415,23 +380,6 @@ class _Measurement:
             durations.append(time.monotonic() - t0)
         return expected
 
-    def stop(self, p: int, workers: dict[Side, Worker], ok: bool) -> None:
-        """Stop every worker, killing any whose stop fails.
-
-        After a successful pair a failed stop is recorded in ``stop_errors`` and the
-        measurement stands; while an exception propagates, stop failures are ignored so
-        they never mask it.
-        """
-        for side, worker in workers.items():
-            try:
-                worker.stop()
-            except Exception as exc:
-                with suppress(Exception):
-                    worker.kill_tree()
-                if ok:
-                    message = f"{type(exc).__name__}: {exc}"
-                    self.stop_errors.append({"side": side, "pair": p, "message": message})
-
     def result(self) -> SpeedResult:
         s = self.settings
         protocol = {
@@ -447,11 +395,6 @@ class _Measurement:
             "reduced": self.reduced,
             "budget_exhausted": self.exhausted,
             "batch_k": {side: list(self.logs[side].ks) for side in SIDES},
-            # the most copies of the data a batch may hold (None: no cap), and whether it
-            # lowered k (worker.batch_cap)
-            "batch_k_cap": {side: self.logs[side].k_cap for side in SIDES},
-            "batch_k_capped": {side: self.logs[side].k_capped for side in SIDES},
-            "stop_errors": list(self.stop_errors),
         }
         return SpeedResult(
             pairs=sum(1 for logs in self.log_ratios if logs),

@@ -98,11 +98,7 @@ def _os_version() -> str:
 
 
 def machine_info() -> dict:
-    """The machine the sides ran on. ``runner_image`` is GitHub's ImageOS and
-    ImageVersion, None elsewhere."""
-    # GitHub's runner images set these, with this exact (case-sensitive) spelling.
-    names = ("ImageOS", "ImageVersion")
-    image = " ".join(v for v in (os.environ.get(n) for n in names) if v)
+    """The machine the sides ran on."""
     return {
         "os": os_name(),
         "os_version": _os_version(),
@@ -110,5 +106,4 @@ def machine_info() -> dict:
         "cpu_model": cpu_model(),
         "cores": os.cpu_count() or 1,
         "memory_bytes": memory_bytes(),
-        "runner_image": image or None,
     }

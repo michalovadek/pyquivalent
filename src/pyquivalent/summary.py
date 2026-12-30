@@ -315,8 +315,7 @@ def _input_check(check: Mapping[str, Any]) -> str:
     diffs = check.get("differences") or []
 
     def what(d: dict) -> str:
-        fields = d.get("fields") or [d.get("field")]
-        return f"{d['side'].upper()} {d['column'] or '(rows)'}: {'/'.join(map(str, fields))}"
+        return f"{d['side'].upper()} {d['column'] or '(rows)'}: {'/'.join(d['fields'])}"
 
     shown = ", ".join(what(d) for d in diffs[:3])
     more = f" and {len(diffs) - 3} more" if len(diffs) > 3 else ""
@@ -348,8 +347,6 @@ def _side_notes(size: Mapping[str, Any], s: str) -> list[str]:
         more += ["others not kept"] if side.get("warnings_capped") is True else []
         tail = f" ({', '.join(more)})" if more else ""
         notes.append(f"{name} warned: {_first_line(warnings[0])}{tail}")
-    if side.get("modified_input") is True:
-        notes.append(f"{name} changed the data it was given")
     if side.get("extract_outweighs_call") is True:
         notes.append(f"{name}'s extract took longer than its call")
     return notes

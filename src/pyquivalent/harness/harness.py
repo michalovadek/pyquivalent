@@ -24,9 +24,8 @@ Commands:
 
 - ``{"cmd": "call", "n": k, "save": dir}``: k timed calls of ``run``, each on a fresh copy
   of the data, then ``extract`` on the last result. The tables are written to ``save``
-  unless it is empty or absent. Answered by ``result`` or ``error``.
-- ``{"cmd": "exit"}``: answered by ``bye``, then exit status 0. The end of stdin also ends
-  the harness, without a ``bye``.
+  unless it is empty. Answered by ``result`` or ``error``.
+- ``{"cmd": "exit"}``, or the end of stdin: exit status 0.
 
 Events:
 
@@ -34,13 +33,11 @@ Events:
 - ``result``: ``wall_ns`` (the k calls together), ``extract_ns`` (null without
   ``extract``), ``same_as_first`` (whether the tables equal the process's first ones),
   ``variant_dir`` (where tables that differ were written, at most ``MAX_VARIANTS`` times,
-  else null), ``modified_input`` (checked once per process, else null), ``warnings`` (new
-  since the last ``result``) and ``warnings_capped``;
+  else null), ``warnings`` (new since the last ``result``) and ``warnings_capped``;
 - ``error``: ``phase``, ``kind``, ``message`` and ``traceback`` (or null). Phase ``load``
-  ends the harness with status 3; after any other it keeps serving. In the phases ``call``
-  and ``extract`` the kind is ``exception``, ``unsupported`` (a return value that cannot
-  become tables) or, in ``call`` only, ``harness`` (the harness itself failed). The phases
-  ``load`` and ``protocol`` (a command it cannot carry out) have no kind.
+  has no kind and ends the harness with status 3; after any other it keeps serving. In the
+  phases ``call`` and ``extract`` the kind is ``exception``, ``unsupported`` (a return value
+  that cannot become tables) or, in ``call`` only, ``harness`` (the harness itself failed).
 
 Results become tables. A pandas index becomes key columns unless it is unnamed and
 integer-typed (positional: a RangeIndex or a filtered one), so the schema never depends
@@ -81,6 +78,7 @@ from typing import Any
 # protocol channel, so a missing or broken numpy is reported as a load error.
 np: Any = None
 
+CLOCK = time.get_clock_info("perf_counter")
 PREFIX = "@@PYQ@@ "
 FORMAT = "pyq-frame"
 VERSION = 1
@@ -167,8 +165,6 @@ def _write_json(path, obj, **kwargs):
 
 
 def _read_array(directory, name, dtype, nrows):
-    if not isinstance(name, str) or name in ("", ".", "..") or os.path.basename(name) != name:
-        raise ValueError("invalid file name in manifest: %r" % (name,))
     path = os.path.join(directory, name)
     with open(path, "rb") as fh:
         raw = fh.read()
@@ -181,14 +177,10 @@ def _read_array(directory, name, dtype, nrows):
 
 def read_frame(directory):
     m = _read_json(os.path.join(directory, "manifest.json"))
-    if not isinstance(m, dict) or m.get("format") != FORMAT or m.get("version") != VERSION:
-        raise ValueError("%s is not a pyq-frame version %d" % (directory, VERSION))
     nrows = m["nrows"]
     columns = []
     for c in m["columns"]:
         ctype = c["type"]
-        if ctype not in _DTYPES:
-            raise ValueError("unknown column type %r" % (ctype,))
         values = _read_array(directory, c["file"], np.dtype(_DTYPES[ctype]), nrows)
         mask = None
         if c.get("mask") is not None:
@@ -753,22 +745,6 @@ def _fresh_copy(kind, frame):
 # run: the protocol session
 
 
-def _timer_resolution_ns():
-    """The smallest positive step between consecutive clock reads: at least 1000 reads,
-    then on until the clock ticks, for at most 2 s."""
-    best = count = 0
-    start = prev = time.perf_counter_ns()
-    while True:
-        cur = time.perf_counter_ns()
-        delta = cur - prev
-        if delta > 0 and (best == 0 or delta < best):
-            best = delta
-        prev = cur
-        count += 1
-        if count >= 1000 and (best > 0 or cur - start > 2 * 10**9):
-            return best
-
-
 def _exception_message(exc):
     return "".join(traceback.format_exception_only(type(exc), exc)).strip()
 
@@ -794,9 +770,6 @@ class Session:
         self.variant_root = os.path.dirname(echo_dir)
         self.first_digest = None
         self.variants = 0
-        self.input_checked = False
-
-        timer_resolution_ns = _timer_resolution_ns()
         try:
             lib = importlib.import_module(self.kind)
         except ImportError as exc:
@@ -811,7 +784,6 @@ class Session:
         echo = Table(table.name, convert_result(self.master)[0].columns)
         if job.get("write_echo", True):  # only a side's first process writes its echo
             write_frame(echo, echo_dir)
-        self.echo_digest = _columns_digest(echo.columns)
         del table, echo
 
         t0 = time.perf_counter_ns()
@@ -842,7 +814,7 @@ class Session:
         _note_shown_warnings(self)
         self.ready = {
             "event": "ready",
-            "timer_resolution_ns": timer_resolution_ns,
+            "timer_resolution_ns": max(1, round(CLOCK.resolution * 1e9)),
             "data_load_ns": data_load_ns,
             "code_load_ns": code_load_ns,
         }
@@ -865,20 +837,7 @@ class Session:
         new, self.warnings_new = self.warnings_new, []
         return new
 
-    def _modified(self, copy):
-        try:
-            cols = convert_result(copy)[0].columns
-        except Exception:  # the function put something unconvertible into its input
-            return True
-        return _columns_digest(cols) != self.echo_digest
-
-    def call(self, cmd):
-        n, save = cmd.get("n"), cmd.get("save", "")
-        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
-            return _protocol_error("'n' must be a positive integer")
-        if not isinstance(save, str):
-            return _protocol_error("'save' must be a string")
-
+    def call(self, n, save):
         copies = [_fresh_copy(self.kind, self.master) for _ in range(n)]
         gc.collect()  # before every sample, on both sides
         run, seed, result = self.run, self.seed, None
@@ -901,10 +860,6 @@ class Session:
         finally:
             self.noting = False
 
-        modified = None  # checked before extract runs: what extract does is not the call's
-        if not self.input_checked:
-            self.input_checked = True
-            modified = self._modified(copies[0])
         extract_ns, phase, prefix = None, "call", ""
         if self.extract is not None:
             phase, prefix = "extract", "extract(result) "
@@ -945,7 +900,6 @@ class Session:
             "extract_ns": extract_ns,
             "same_as_first": same,
             "variant_dir": variant_dir,
-            "modified_input": modified,
             "warnings": self.take_warnings(),
             "warnings_capped": self.warnings_capped,
         }
@@ -981,10 +935,6 @@ def _error_event(phase, kind, exc, tb):
     event["message"] = message
     event["traceback"] = tb
     return event
-
-
-def _protocol_error(message):
-    return _error_event("protocol", None, message, None)
 
 
 def _claim_channels():
@@ -1029,27 +979,13 @@ def cmd_run(job_path):
 
     while True:
         line = proto_in.readline()
-        if not line:
-            return 0  # the engine closed stdin
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            cmd = json.loads(line)
-        except ValueError as exc:
-            emit(_protocol_error("command is not JSON: %s" % exc))
-            continue
-        name = cmd.get("cmd") if isinstance(cmd, dict) else None
-        if name == "exit":
-            emit({"event": "bye"})
+        cmd = json.loads(line) if line else {"cmd": "exit"}  # the engine closed stdin
+        if cmd["cmd"] == "exit":
             return 0
-        if name == "call":
-            try:
-                emit(session.call(cmd))
-            except Exception as exc:  # a harness failure, e.g. writing outputs
-                emit(_error_event("call", "harness", exc, traceback.format_exc()))
-            continue
-        emit(_protocol_error("unknown command %r" % (name,)))
+        try:
+            emit(session.call(cmd["n"], cmd["save"]))
+        except Exception as exc:  # a harness failure, e.g. writing outputs
+            emit(_error_event("call", "harness", exc, traceback.format_exc()))
 
 
 # --------------------------------------------------------------------------
@@ -1067,17 +1003,6 @@ def _blas_info():
     return blas if isinstance(blas, dict) else None
 
 
-def _threadpool_info():
-    try:
-        threadpoolctl = importlib.import_module("threadpoolctl")
-    except ImportError:
-        return None
-    try:
-        return threadpoolctl.threadpool_info()
-    except Exception:
-        return None
-
-
 def cmd_describe(out_path):
     _import_numpy()
     try:
@@ -1090,7 +1015,6 @@ def cmd_describe(out_path):
         "platform": platform.platform(),
         "numpy_version": np.__version__,
         "blas": _blas_info(),
-        "threadpool_info": _threadpool_info(),
         "locale": current_locale,
     }
     _write_json(out_path, info, indent=2, default=str)

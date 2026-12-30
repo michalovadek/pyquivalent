@@ -227,7 +227,6 @@ def manifest(
         "blas": desc.get("blas"),
         "lapack": desc.get("lapack"),
         "locale": desc.get("locale"),
-        "threadpool_info": desc.get("threadpool_info"),  # Python with threadpoolctl
         "packages": packages,
         "requested": requested,
         "resolved_python": resolved_python,
@@ -235,7 +234,6 @@ def manifest(
         "resolved_r_fallback": resolved_r_fallback,  # wanted, but another R ran
         "repos": repos,
         "as_of": as_of.isoformat() if as_of else None,
-        "threads_env": dict.fromkeys(THREAD_VARS, str(threads)),
     }
 
 

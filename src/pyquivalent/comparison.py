@@ -10,11 +10,8 @@ version comparing).
 **Self-agreement** of a side: within a process, each variant (an output that differed
 from that process's first) against its first output; across processes, each process's
 first output against the first process's. Both outputs are that side's, so the side's
-own ``column_map`` applies to both (the submission's preset and keys as given). A
-process whose first output is bit-identical to the first process's reuses one comparison
-of the base output with itself, so it gets exactly what aligning it would give (the cap,
-or no digits when nothing numeric is compared or the alignment is blocked). ``varied``
-says whether any output differed at all. Over all these comparisons, ``min_digits`` is the
+own ``column_map`` applies to both (the submission's preset and keys as given). ``varied``
+says whether any output differed at all. Over all pairs that differ, ``min_digits`` is the
 fewest digits found (None when no pair of numbers had digits or a comparison was blocked),
 ``mismatches`` counts the text cells that differ and ``not_comparable`` the cells missing in
 one output only.
@@ -40,13 +37,6 @@ from .submission import CompareSpec, Side, Submission, _norm, _pkg_name
 from .worker import merge_warnings, reported_texts
 
 
-def _flag(values: list[bool | None]) -> bool | None:
-    """True if any process says True, False if any says False, else None."""
-    if any(v is True for v in values):
-        return True
-    return False if any(v is False for v in values) else None
-
-
 def _side_spec(spec: CompareSpec, side: str) -> CompareSpec:
     """``spec`` for comparing a side with itself: its column map on both outputs."""
     own = dict(spec.column_map.get(side, {}))
@@ -55,6 +45,9 @@ def _side_spec(spec: CompareSpec, side: str) -> CompareSpec:
 
 def _fingerprints(tables: Mapping[str, Frame]) -> dict[str, str]:
     return {n: fingerprint(f) for n, f in tables.items()}
+
+
+UNREAD = SelfAgreement(None, 0, 0, blocked=True)  # one of the two outputs cannot be read
 
 
 class _Comparison:
@@ -72,58 +65,34 @@ class _Comparison:
         except FrameError:
             return None
 
-    def self_agreement(
-        self, side: str, procs: list[dict], base: dict[str, Frame] | None
-    ) -> dict | None:
-        """``base``: the side's first output, as ``size`` already read it (None if it
-        could not, and then neither can this)."""
+    def self_agreement(self, side: str, procs: list[dict]) -> dict | None:
         spec = _side_spec(self.sub.compare, side)
-        firsts: list[dict[str, Frame] | None] = []
-        for p in procs:
-            if p["first"] and base is not None and not any(f is not None for f in firsts):
-                firsts.append(base)
-                continue
+
+        def read(rel: str | None) -> dict[str, Frame] | None:
             try:
-                firsts.append(self.tables(p["first"]) if p["first"] else None)
+                return self.tables(rel) if rel else None
             except FrameError:
-                firsts.append(None)
-        present = [f for f in firsts if f is not None]
-        if not present:
+                return None
+
+        firsts = [read(p["first"]) for p in procs]
+        base = next((f for f in firsts if f is not None), None)
+        if base is None:
             return None
-        base = present[0]
-        base_fp = _fingerprints(base)
         varied = not all(p["same"] for p in procs)
         found: list[SelfAgreement] = []
-        variants = 0
-        identical: SelfAgreement | None = None  # the base against itself, computed once
         for p, first in zip(procs, firsts, strict=True):
-            for v in p["variants"]:
-                variants += 1
+            pairs = [(first, read(v)) for v in p["variants"]]
+            if first is not None and _fingerprints(first) != _fingerprints(base):
+                pairs.append((base, first))
+            for one, other in pairs:
                 varied = True
-                try:
-                    other = self.tables(v)
-                except FrameError:
-                    found.append(SelfAgreement(None, 0, 0, True))
-                    continue
-                if first is None:
-                    found.append(SelfAgreement(None, 0, 0, True))
-                else:
-                    found.append(self_agreement(first, other, spec))
-            if first is not None and first is not base:
-                if _fingerprints(first) == base_fp:  # bit-identical: one alignment for all
-                    if identical is None:
-                        identical = self_agreement(base, base, spec)
-                    found.append(identical)
-                    continue
-                varied = True
-                found.append(self_agreement(base, first, spec))
+                unread = one is None or other is None
+                found.append(UNREAD if unread else self_agreement(one, other, spec))
         scored = [f.digits for f in found if f.digits is not None]
-        blocked = not found or any(f.blocked for f in found)
+        blocked = any(f.blocked for f in found)
         return {
             "varied": varied,
             "min_digits": None if blocked or not scored else digits_json(min(scored)),
-            "variants": variants,
-            "processes": len(present),
             "mismatches": sum(f.mismatches for f in found),
             "not_comparable": sum(f.not_comparable for f in found),
         }
@@ -156,14 +125,13 @@ class _Comparison:
                 "status": x["status"],
                 "error": x["error"],
                 "log_tail": x["log_tail"],
-                "not_run_reason": record.not_run_reason(x["status"], x.get("not_run_reason")),
+                "not_run_reason": x.get("not_run_reason"),
                 "startup_ns": times("startup_ns"),
                 "data_load_ns": times("data_load_ns"),
                 "code_load_ns": times("code_load_ns"),
                 "first_call_ns": times("first_call_ns"),
                 "extract_ns": [p["extract_ns"] for p in procs if p.get("extract_ns") is not None],
-                "modified_input": _flag([p["modified_input"] for p in procs]),
-                "self_agreement": self.self_agreement(s, procs, outputs[s]),
+                "self_agreement": self.self_agreement(s, procs),
                 **_warnings(procs),
             }
         check = record.input_check(data, echoes) if data is not None else None
@@ -183,7 +151,6 @@ class _Comparison:
         outcomes = record.size_outcomes(
             statuses={s: sides[s]["status"] for s in SIDES},
             input_matched=check["matched"] if check else None,
-            modified={s: sides[s]["modified_input"] for s in SIDES},
             data_error=(ex.get("data_error") or {}).get("kind"),
             too_large=too_large,
             unreadable=unreadable,
@@ -295,20 +262,10 @@ def _side_record(
     env: Mapping[str, Any],
     published: Mapping[str, Any] | None,
     env_hash: str | None,
-    sizes: list[dict],
     scrub: Scrubber,
 ) -> dict:
     side = side_of(sub, name)
     m = published or {}
-    timer = next(
-        (
-            p["timer_resolution_ns"]
-            for ex in sizes
-            for p in ex["sides"][name]["processes"]
-            if p["timer_resolution_ns"]
-        ),
-        None,
-    )
     environment, environment_name = _environment(side)
     return {
         "language": side.language,
@@ -321,8 +278,6 @@ def _side_record(
         "environment": environment,
         "environment_basename": environment_name,
         "threads": env.get("threads"),
-        "threads_env": m.get("threads_env"),
-        "threadpool_info": m.get("threadpool_info"),
         "frame": side.frame,
         "python": side.python,
         "r": side.r,
@@ -335,7 +290,6 @@ def _side_record(
         "blas": m.get("blas"),
         "lapack": m.get("lapack"),
         "locale": m.get("locale"),
-        "timer_resolution_ns": timer,
         "install": {
             "status": env["status"],
             "error": scrub(env.get("error")),
@@ -380,10 +334,7 @@ def compare_stage(out_dir: Path) -> Path:
             "compared_at": now(),
         },  # fmt: skip
         machine=executed["machine"],
-        sides={
-            s: _side_record(sub, s, envs[s], published[s], hashes[s], size_execs, scrub)
-            for s in SIDES
-        },
+        sides={s: _side_record(sub, s, envs[s], published[s], hashes[s], scrub) for s in SIDES},
         sizes=[cmp.size(ex) for ex in size_execs],
         envs=hashes,
         pyquivalent_version=run["pyquivalent_version"],

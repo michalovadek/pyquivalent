@@ -8,7 +8,6 @@ from pyquivalent.agreement import (
     DIGITS_CAP,
     TAU,
     AgreementReport,
-    cell_classes,
     compare,
     digits,
     self_agreement,
@@ -49,23 +48,6 @@ def test_digits_near_zero_uses_scale_floor():
     # without the floor this cell would score 0.3 digits; the floor is tau * scale
     assert d[1] == pytest.approx(-math.log10(1e-17 / (TAU * scale)))
     assert d[1] > 8
-
-
-def test_cell_classes():
-    nan, inf = np.nan, np.inf
-    a = np.array([1.0, 0.0, 0.0, inf, inf, -inf, nan, 2.0, 5.0, 7.0])
-    b = np.array([1.0, nan, 3.0, inf, -inf, 1.0, nan, 2.5, 5.0, nan])
-    am = np.array([0, 1, 1, 0, 0, 0, 0, 0, 0, 0], dtype=bool)
-    bm = np.zeros(10, dtype=bool)
-    c = cell_classes(a, am, b, bm)
-    assert c == {  # a NaN is a missing value, masked or not
-        "missing_on_both": 2,
-        "missing_on_a": 1,
-        "missing_on_b": 1,
-        "same_infinity": 1,
-        "infinite_difference": 2,
-        "finite": 3,
-    }
 
 
 def test_pvalue_clip():
@@ -110,7 +92,6 @@ def test_se_scale():
     )
     t = rep.tables[0]
     assert t.se_scale_max_z == pytest.approx(0.1 / 0.4)
-    assert t.se_scale_worst_key == ("b",)
 
 
 def test_se_scale_none_without_columns_or_positive_se():
@@ -121,7 +102,6 @@ def test_se_scale_none_without_columns_or_positive_se():
         {"term": ["a"], "estimate": [2.0], "std_error": [0.0]},
     )
     assert rep.tables[0].se_scale_max_z is None
-    assert rep.tables[0].se_scale_worst_key is None
     # one differing estimate without a usable standard error: no maximum over all of them
     rep = cmp(
         {"term": ["a", "b"], "estimate": [1.0, 2.0], "std_error": [0.0, 0.2]},
@@ -140,7 +120,7 @@ def test_exact_columns_mismatch_count():
     assert c.kind == "exact"
     assert c.mismatches == 1 and c.not_comparable == 1  # y against z; missing against q
     assert c.identical == 2
-    assert c.worst is None and c.p50 is None
+    assert c.worst is None
     assert rep.values == {"compared": 7, "on_a": 8, "on_b": 8, "identical": 6,
                           "missing_on_both": 1, "infinite_on_both": 0}  # fmt: skip
 
@@ -154,8 +134,6 @@ def test_column_summaries():
     assert c.kind == "numeric" and c.n == 5 and c.identical == 4
     assert c.worst == pytest.approx(6.0, abs=0.01)
     assert c.worst_key == ("e",)
-    assert c.p50 == 16.0
-    assert c.p10 is not None and c.p10 <= c.p50 <= (c.p90 or 0)
     assert c.cells["finite"] == 5
 
 
@@ -253,7 +231,6 @@ def test_a_number_against_infinity_differs_infinitely():
     se = col(rep, "std_error")
     assert se.worst == -math.inf and se.worst_key == ("x2",)
     assert se.cells["infinite_difference"] == 2 and se.not_comparable == 0
-    assert se.p50 == 16.0  # percentiles cover the finite pairs
     assert rep.headline is not None and rep.headline["digits"] == -math.inf
     assert rep.headline["column"] == "std_error"
     assert rep.values["compared"] == rep.values["on_b"] == 6 and rep.not_comparable == []

@@ -111,7 +111,6 @@ def _strings(col: Column) -> list[str | None]:
 
 def _exit(p: Proc) -> None:
     p.send({"cmd": "exit"})
-    assert p.read_event() == {"event": "bye"}
     assert p.wait() == 0
 
 
@@ -120,7 +119,7 @@ def _exit(p: Proc) -> None:
 
 def test_harness_is_standalone_and_py39() -> None:
     tree = ast.parse(HARNESS.read_text(encoding="utf-8"), feature_version=(3, 9))
-    allowed = set(sys.stdlib_module_names) | {"numpy", "pandas", "polars", "threadpoolctl"}
+    allowed = set(sys.stdlib_module_names) | {"numpy", "pandas", "polars"}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names = [a.name for a in node.names]
@@ -161,7 +160,6 @@ def test_ready_and_call_roundtrip(procs, work) -> None:
     assert isinstance(ev["wall_ns"], int) and ev["wall_ns"] > 0
     assert ev["same_as_first"] is True
     assert ev["variant_dir"] is None
-    assert ev["modified_input"] is False
     assert ev["extract_ns"] is None  # no extractor, no extract time
 
     tables = read_tables(save)
@@ -176,7 +174,6 @@ def test_ready_and_call_roundtrip(procs, work) -> None:
     ev = _call(p, 2)
     assert ev["event"] == "result"
     assert ev["same_as_first"] is True
-    assert ev["modified_input"] is None
     _exit(p)
 
 
@@ -236,7 +233,6 @@ def test_input_echo_matches_source(procs, work, lib, ordered) -> None:
     save = work / "out"
     ev = _call(p, 1, save)
     assert ev["event"] == "result", ev
-    assert ev["modified_input"] is False
     result = read_tables(save)["result"]
     assert value_fingerprint(result) == value_fingerprint(src)
     if lib == "polars":
@@ -247,14 +243,14 @@ def test_input_echo_matches_source(procs, work, lib, ordered) -> None:
 def test_protocol_is_ascii_survives_user_printing_and_ends_at_eof(work) -> None:
     """User output never reaches the protocol channel, even from C or as a fake protocol
     line; every protocol line is ASCII (a non-ASCII message travels escaped); EOF on stdin
-    exits 0 without a bye."""
+    exits 0."""
     code = """
         import os
         import sys
 
         for i in range(10000):  # more than a pipe buffer
             print("import noise", i)
-        print('@@PYQ@@ {"event": "bye"}')
+        print('@@PYQ@@ {"event": "forged"}')
         sys.stderr.write("import stderr\\n")
         os.write(1, b"raw fd 1 at import\\n")
         calls = []
@@ -282,13 +278,13 @@ def test_protocol_is_ascii_survives_user_printing_and_ends_at_eof(work) -> None:
     lines = proc.stdout.decode("ascii").split("\n")
     assert lines[-1] == "" and all(line.startswith("@@PYQ@@ ") for line in lines[:-1])
     events = [json.loads(line[len("@@PYQ@@ ") :]) for line in lines[:-1]]
-    assert [e["event"] for e in events] == ["ready", "result", "error"]  # no bye at EOF
+    assert [e["event"] for e in events] == ["ready", "result", "error"]
     assert "naïve 東京" in events[2]["message"]
     err = proc.stderr.decode("utf-8", "replace")
     for text in (
         "import noise 9999",
         "call noise 9999",
-        '@@PYQ@@ {"event": "bye"}',
+        '@@PYQ@@ {"event": "forged"}',
         '@@PYQ@@ {"event": "fake"}',
         "import stderr",
         "call stderr",
@@ -525,24 +521,6 @@ def test_scalars_and_polars_returns(procs, work) -> None:
     _exit(p)
 
 
-def test_modified_input_detected(procs, work) -> None:
-    code = """
-        def run(data):
-            total = float(data["x1"].sum())
-            data["x1"] = 0
-            return {"total": total}
-    """
-    p, _ = _launch(procs, work, code)
-    _ready(p)
-    ev = _call(p)
-    assert ev["event"] == "result", ev
-    assert ev["modified_input"] is True
-    ev = _call(p, 2)
-    assert ev["modified_input"] is None
-    assert ev["same_as_first"] is True  # each call got a fresh, unmodified copy
-    _exit(p)
-
-
 def test_stochastic_seeded(procs, work) -> None:
     code = """
         import random
@@ -629,20 +607,6 @@ def test_missing_numpy_is_a_load_error(procs, work) -> None:
     assert p.wait() == 3
 
 
-def test_bad_command_keeps_serving(procs, work) -> None:
-    p, _ = _launch(procs, work, "def run(data):\n    return 1.0\n")
-    _ready(p)
-    assert p.popen.stdin is not None
-    p.popen.stdin.write("this is not json\n")
-    p.popen.stdin.flush()
-    ev = p.read_event()
-    assert (ev["event"], ev["phase"]) == ("error", "protocol")
-    p.send({"cmd": "dance"})
-    assert p.read_event()["phase"] == "protocol"
-    assert _call(p)["event"] == "result"
-    _exit(p)
-
-
 # ---------------------------------------------------------------- describe
 
 
@@ -663,14 +627,12 @@ def test_describe(work) -> None:
         "platform",
         "numpy_version",
         "blas",
-        "threadpool_info",
         "locale",
     }
     assert info["lang_version"] == platform.python_version()
     assert info["implementation"] == platform.python_implementation()
     assert info["numpy_version"] == np.__version__
     assert info["blas"] is None or isinstance(info["blas"], dict)
-    assert info["threadpool_info"] is None or isinstance(info["threadpool_info"], list)
     assert isinstance(info["locale"], str)
 
 
@@ -728,18 +690,17 @@ def test_extract_errors_unsupported_returns_and_warnings(procs, work):
     assert ev["event"] == "result" and ev["warnings"] == ["UserWarning: tidy"], ev
 
 
-def test_extract_output_is_compared_and_runs_after_the_input_check(procs, work):
-    # extract changing the data through the result is not the function modifying its
-    # input; what extract returns is what self-agreement compares
+def test_extract_output_is_compared(procs, work):
+    # what extract returns is what self-agreement compares
     code = (
         "import pandas as pd\nstate = {'n': 0}\n\ndef run(data):\n    return data\n\n"
-        "def extract(d):\n    d['x1'] = 0.0\n    state['n'] += 1\n"
+        "def extract(d):\n    state['n'] += 1\n"
         "    return pd.DataFrame({'v': [float(state['n'])]})\n"
     )
     p, _ = _launch(procs, work, code)
     _ready(p)
     ev = _call(p)
-    assert ev["event"] == "result" and ev["modified_input"] is False, ev
+    assert ev["event"] == "result", ev
     assert ev["same_as_first"] is True
     ev = _call(p)
     assert ev["same_as_first"] is False and ev["variant_dir"], ev

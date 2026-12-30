@@ -28,35 +28,8 @@ name the rows (``row_labels``): row names, an index or a vector's names, as the 
 call them, and a matrix's positions. ``value`` is the harnesses' name for a vector's values
 and never a key by itself, so a vector of text is compared like any other.
 
-Outcomes, per table, in the order they can arise:
-
-- ``ambiguous_columns``: two columns on one side map to the same name; neither is compared,
-  nor is the other side's column of that name. ``ambiguous`` lists all of them.
-- ``different_columns``: some columns exist on one side only.
-- ``empty_output`` / ``empty_output_a`` / ``empty_output_b``: zero rows.
-- ``key_ambiguous``: a key (declared, or a label column on both sides) is among the
-  ambiguous columns; nothing is compared.
-- ``key_missing``: declared keys are set, and the table has none of them, or one only on
-  one side; nothing is compared.
-- ``column_types_differ``: a column's types differ in kind (numbers against anything else,
-  or dates against datetimes); it is neither a key nor compared.
-- ``no_common_keys``: no keys, but both sides have label columns; nothing is compared.
-- ``cannot_align``: no keys and different row counts; nothing is compared.
-- ``aligned_by_position``: rows were paired by position.
-- ``ambiguous_terms``: a term rule was skipped because it was not one-to-one on a side.
-- ``key_types_differ``: a key column is text on one side and a number (say) on the other;
-  no row can match.
-- ``keys_not_unique``: keys repeat on a side (or match several rows within the float
-  tolerance); nothing is compared.
-- ``different_rows``: some rows exist on one side only.
-- ``no_rows_matched``: keyed alignment matched no row; nothing is compared.
-- ``order_differs``: ``order_matters`` is set and matched rows come in a different order.
-
-Report-wide:
-
-- ``table_missing``: a table exists on one side only.
-- ``declared_key_unused``: a declared key is in no table on either side.
-
+The outcomes of each table are listed in the order they arise; ``docs/records.md`` explains
+them. ``table_missing`` and ``declared_key_unused`` are about the whole output.
 `AlignmentReport.outcomes` also repeats every table outcome once, so it is a complete summary.
 """
 
@@ -64,7 +37,6 @@ from __future__ import annotations
 
 import math
 import re
-from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -89,7 +61,7 @@ from .submission import CompareSpec
 ESTIMATE_COLUMNS = ("estimate", "std_error")
 DERIVED_COLUMNS = ("p_value",)
 
-KEY_RTOL = 1e-9  # declared float keys match within this relative tolerance
+KEY_DIGITS = 10  # significant digits to which decimal keys are matched
 MAX_EXAMPLES = 5
 
 _NUMERIC, _TEXT = NUMBER_TYPES, TEXT_TYPES
@@ -305,73 +277,20 @@ def _family(ctype: str) -> str:
 # Row matching
 
 
-def _close(x: float | None, y: float | None) -> bool:
-    if x is None or y is None:
-        return x is None and y is None
-    if x == y:
-        return True
-    if not (math.isfinite(x) and math.isfinite(y)):
-        return False
-    return abs(x - y) <= KEY_RTOL * max(abs(x), abs(y))
+def _rounded(key: tuple) -> tuple:
+    """A key as it is matched: decimal numbers to KEY_DIGITS significant digits, since the
+    two sides may compute them differently."""
+    return tuple(float(f"{v:.{KEY_DIGITS}g}") if isinstance(v, float) else v for v in key)
 
 
-class _Index:
-    """Look up rows by key: exact on most components, within KEY_RTOL on `tol` ones."""
-
-    def __init__(self, rows: list[tuple], tol: list[int]):
-        self.tol = tol
-        self.exact_at = [i for i in range(len(rows[0]) if rows else 0) if i not in tol]
-        self.groups: dict[tuple, list[int]] = {}
-        for r, key in enumerate(rows):
-            self.groups.setdefault(self._group(key), []).append(r)
-        self.rows = rows
-        self.sorted: dict[tuple, tuple[list[float], list[int]]] = {}
-        if tol:
-            for g, members in self.groups.items():
-                if g[-1] is not None:  # first tolerant component present: sort for bisect
-                    order = sorted(members, key=lambda r: rows[r][tol[0]])
-                    self.sorted[g] = ([rows[r][tol[0]] for r in order], order)
-
-    def _group(self, key: tuple) -> tuple:
-        exact = tuple(key[i] for i in self.exact_at)
-        if not self.tol:
-            return exact
-        return (*exact, None if key[self.tol[0]] is None else True)
-
-    def find(self, key: tuple) -> list[int]:
-        g = self._group(key)
-        if not self.tol:
-            return self.groups.get(g, [])
-        if g not in self.sorted:
-            cands = self.groups.get(g, [])
-        else:
-            values, order = self.sorted[g]
-            v = key[self.tol[0]]
-            w = abs(v) * 2 * KEY_RTOL if math.isfinite(v) else 0.0
-            cands = order[bisect_left(values, v - w) : bisect_right(values, v + w)]
-        return [r for r in cands if all(_close(key[i], self.rows[r][i]) for i in self.tol)]
-
-
-def _unique(rows: list[tuple], tol: list[int]) -> bool:
-    if not tol:
-        return len(set(rows)) == len(rows)
-    index = _Index(rows, tol)
-    return all(len(index.find(k)) == 1 for k in rows)
-
-
-def _match(ka: list[tuple], kb: list[tuple], tol: list[int]) -> list[tuple[int, int]] | None:
-    """Pairs (row in A, row in B) in A's order; None if a row matches several."""
-    index = _Index(kb, tol)
-    pairs: list[tuple[int, int]] = []
-    used: set[int] = set()
-    for i, key in enumerate(ka):
-        found = index.find(key)
-        if len(found) > 1 or (found and found[0] in used):
-            return None
-        if found:
-            used.add(found[0])
-            pairs.append((i, found[0]))
-    return pairs
+def _match(ka: list[tuple], kb: list[tuple]) -> list[tuple[int, int]] | None:
+    """Pairs (row in A, row in B) with equal keys, in A's order; None if keys repeat on a
+    side."""
+    ra, rb = [_rounded(k) for k in ka], [_rounded(k) for k in kb]
+    rows = {k: j for j, k in enumerate(rb)}
+    if len(rows) < len(rb) or len(set(ra)) < len(ra):
+        return None
+    return [(i, rows[k]) for i, k in enumerate(ra) if k in rows]
 
 
 # --------------------------------------------------------------------------
@@ -620,7 +539,7 @@ def _match_rows(
         return t
     t.keys = keys
 
-    values: list[str] = []
+    kinds: dict[str, Literal["numeric", "exact"]] = {}
     for n in common:
         if n in keys:
             continue
@@ -629,19 +548,16 @@ def _match_rows(
         if kind is None:
             t.type_mismatch[n] = (ca.type, cb.type)
         else:
-            values.append(n)
-            t.value_kinds[n] = kind
+            kinds[n] = kind
     if t.type_mismatch:
         outcomes.append("column_types_differ")
 
     if not keys:
         if sa.label_names and sb.label_names:
             outcomes.append("no_common_keys")
-            t.value_kinds = {}
             return t
         if sa.nrows != sb.nrows:
             outcomes.append("cannot_align")
-            t.value_kinds = {}
             return t
         pairs = [(i, i) for i in range(sa.nrows)]
         t.aligned_by_position = True
@@ -651,26 +567,15 @@ def _match_rows(
         cells_a, cells_b = _key_cells(sa, sb, keys, terms, ctx, record, outcomes)
         types = [(sa.columns[k].type, sb.columns[k].type) for k in keys]
         fam_differs = any(_family(x) != _family(y) for x, y in types)
-        tol = [
-            i
-            for i, (x, y) in enumerate(types)
-            if _family(x) == _family(y) == "number" and "float64" in (x, y)
-        ]
-        for cells in (cells_a, cells_b):
-            for i in tol:
-                cells[i] = [None if v is None else float(v) for v in cells[i]]
         ka = list(zip(*cells_a, strict=True)) if cells_a else []
         kb = list(zip(*cells_b, strict=True)) if cells_b else []
         if fam_differs:
             outcomes.append("key_types_differ")
-        found = None
-        if _unique(ka, tol) and _unique(kb, tol):
-            found = [] if fam_differs else _match(ka, kb, tol)
+        found = _match(ka, kb)
         if found is None:
             outcomes.append("keys_not_unique")
-            t.value_kinds = {}
             return t
-        pairs = found
+        pairs = [] if fam_differs else found
         in_a = {i for i, _ in pairs}
         in_b = {j for _, j in pairs}
         miss_a = [k for i, k in enumerate(ka) if i not in in_a]
@@ -682,20 +587,19 @@ def _match_rows(
             outcomes.append("different_rows")
         if not pairs:
             outcomes.append("no_rows_matched")
-            t.value_kinds = {}
             return t
         if spec.order_matters and any(p[1] > q[1] for p, q in pairwise(pairs)):
             outcomes.append("order_differs")
 
     ia = np.array([i for i, _ in pairs], dtype=np.intp)
     ib = np.array([j for _, j in pairs], dtype=np.intp)
-    for n in values:
+    for n, kind in kinds.items():
         ca, cb = sa.columns[n], sb.columns[n]
-        if t.value_kinds[n] == "numeric":
+        if kind == "numeric":
             t.a[n], t.b[n] = _numeric(n, ca, ia), _numeric(n, cb, ib)
         else:
             t.a[n], t.b[n] = _exact(n, ca, cb, ia, ib)
-    t.value_columns = values
+    t.value_columns, t.value_kinds = list(kinds), kinds
     return t
 
 

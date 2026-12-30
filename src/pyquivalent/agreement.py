@@ -95,9 +95,6 @@ class ColumnAgreement:
     identical: int
     worst: float | None
     worst_key: tuple | None
-    p10: float | None
-    p50: float | None
-    p90: float | None
     cells: dict[str, int]
     mismatches: int = 0  # exact columns only: values present on both sides that differ
     not_comparable: int = 0  # cells missing on one side only
@@ -117,9 +114,6 @@ class ColumnAgreement:
             "identical": self.identical,
             "worst": digits_json(self.worst),
             "worst_key": key_json(self.worst_key),
-            "p10": _num(self.p10),
-            "p50": _num(self.p50),
-            "p90": _num(self.p90),
             "cells": dict(self.cells),
             "mismatches": self.mismatches,
             "not_comparable": self.not_comparable,
@@ -131,14 +125,12 @@ class TableAgreement:
     table: str
     columns: list[ColumnAgreement]
     se_scale_max_z: float | None
-    se_scale_worst_key: tuple | None
 
     def to_json(self) -> dict[str, Any]:
         return {
             "table": self.table,
             "columns": [c.to_json() for c in self.columns],
             "se_scale_max_z": _num(self.se_scale_max_z),
-            "se_scale_worst_key": key_json(self.se_scale_worst_key),
         }
 
 
@@ -225,13 +217,6 @@ def _split(
     }
 
 
-def cell_classes(
-    a: np.ndarray, a_mask: np.ndarray | None, b: np.ndarray, b_mask: np.ndarray | None
-) -> dict[str, int]:
-    parts = _split(a, a_mask, b, b_mask)
-    return {k: int(v.sum()) for k, v in parts.items()}
-
-
 def _first(parts: Mapping[str, np.ndarray]) -> dict[str, int]:
     """Per side, the first row that it alone is missing."""
     found = {s: np.flatnonzero(parts[f"missing_on_{s}"]) for s in ("a", "b")}
@@ -267,7 +252,7 @@ def _numeric_column(name: str, ca: Column, cb: Column, keys: list[tuple]) -> Col
     derived = name in DERIVED_COLUMNS
     if derived:
         fa, fb = np.maximum(fa, P_VALUE_FLOOR), np.maximum(fb, P_VALUE_FLOOR)
-    worst = worst_key = p10 = p50 = p90 = None
+    worst = worst_key = None
     rows: tuple[tuple[int, float], ...] = ()
     if fa.size:
         d = digits(fa, fb, _scale(fa, fb))
@@ -275,7 +260,6 @@ def _numeric_column(name: str, ca: Column, cb: Column, keys: list[tuple]) -> Col
         order = np.argsort(d, kind="stable")
         worst = float(d[order[0]])
         worst_key = keys[int(idx[order[0]])] if keys else None
-        p10, p50, p90 = (float(v) for v in np.percentile(d, [10, 50, 90]))
         rows = tuple((int(idx[j]), float(d[j])) for j in order[:WORST_ROWS] if d[j] < DIGITS_CAP)
     infinite = np.flatnonzero(parts["infinite_difference"])
     if infinite.size:
@@ -283,7 +267,7 @@ def _numeric_column(name: str, ca: Column, cb: Column, keys: list[tuple]) -> Col
         worst, worst_key = -math.inf, keys[i] if keys else None
         rows = ((i, -math.inf), *rows)
     return ColumnAgreement(
-        name, "numeric", derived, int(a.shape[0]), identical, worst, worst_key, p10, p50, p90,
+        name, "numeric", derived, int(a.shape[0]), identical, worst, worst_key,
         cells, not_comparable=cells["missing_on_a"] + cells["missing_on_b"],
         first_missing=_first(parts), worst_rows=rows,
     )  # fmt: skip
@@ -299,18 +283,18 @@ def _exact_column(name: str, ca: Column, cb: Column) -> ColumnAgreement:
     cells = {k: int(v.sum()) for k, v in parts.items()}
     return ColumnAgreement(
         name, "exact", name in DERIVED_COLUMNS, n, cells["equal"] + cells["missing_on_both"],
-        None, None, None, None, None, cells, mismatches=cells["different"],
+        None, None, cells, mismatches=cells["different"],
         not_comparable=cells["missing_on_a"] + cells["missing_on_b"], first_missing=_first(parts),
     )  # fmt: skip
 
 
-def _se_scale(t: AlignedTable) -> tuple[float | None, tuple | None]:
+def _se_scale(t: AlignedTable) -> float | None:
     """The largest difference between two estimates in units of the larger of their standard
-    errors, and its row. None unless it covers every estimate that differs: each needs a
-    positive, finite standard error on both sides."""
+    errors. None unless it covers every estimate that differs: each needs a positive,
+    finite standard error on both sides."""
     est, se = ESTIMATE_COLUMNS
     if any(c not in t.value_columns or t.value_kinds.get(c) != "numeric" for c in (est, se)):
-        return None, None
+        return None
     pairs = _split(t.a[est].values, t.a[est].mask, t.b[est].values, t.b[est].mask)
     errors = _split(t.a[se].values, t.a[se].mask, t.b[se].values, t.b[se].mask)
     xa, xb = (np.asarray(x[est].values, np.float64) for x in (t.a, t.b))
@@ -318,12 +302,10 @@ def _se_scale(t: AlignedTable) -> tuple[float | None, tuple | None]:
     usable = pairs["finite"] & errors["finite"] & (ya > 0) & (yb > 0)
     differs = (pairs["finite"] & (xa != xb)) | pairs["infinite_difference"]
     if not usable.any() or (differs & ~usable).any():
-        return None, None
+        return None
     idx = np.flatnonzero(usable)
     with np.errstate(over="ignore"):
-        z = np.abs(xa[idx] - xb[idx]) / np.maximum(ya[idx], yb[idx])
-    i = int(np.argmax(z))
-    return float(z[i]), (t.key_values[int(idx[i])] if t.key_values else None)
+        return float(np.max(np.abs(xa[idx] - xb[idx]) / np.maximum(ya[idx], yb[idx])))
 
 
 def _table(t: AlignedTable) -> TableAgreement:
@@ -333,8 +315,7 @@ def _table(t: AlignedTable) -> TableAgreement:
             cols.append(_exact_column(name, t.a[name], t.b[name]))
         else:
             cols.append(_numeric_column(name, t.a[name], t.b[name], t.key_values))
-    z, zkey = _se_scale(t)
-    return TableAgreement(t.name, cols, z, zkey)
+    return TableAgreement(t.name, cols, _se_scale(t))
 
 
 def _headline(tables: list[TableAgreement]) -> dict | None:
