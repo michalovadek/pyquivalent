@@ -77,7 +77,7 @@ OUTCOME_TEXT = {
 SIDES = ("a", "b")
 FLOOR_PERCENT = 1e-6  # differences below 8 digits' worth all read 0.000001%
 BAR_CELLS = 16  # one per digit; no pair of values counts more than 16
-LINES_MAX = 5  # lines in each of the two lists
+LINES_MAX = 5  # lines in each of the two lists, unless the caller asks for more
 NAME_MAX = 40  # characters of a value's name
 MESSAGE_MAX = 80  # characters of an error message or warning
 
@@ -506,7 +506,7 @@ def _lost(size: Mapping[str, Any]) -> list[tuple[str, str, str]]:
     return out
 
 
-def _not_comparable(sizes: list[dict]) -> list[str]:
+def _not_comparable(sizes: list[dict], most: int) -> list[str]:
     """What could not be compared; what recurs at every size compared takes one line."""
     lost = [(_count(s.get("size")), _lost(s)) for s in sizes if s.get("agreement")]
     always = [x for x in lost[0][1] if all(x in xs for _, xs in lost)] if len(lost) > 1 else []
@@ -514,14 +514,14 @@ def _not_comparable(sizes: list[dict]) -> list[str]:
     rows += [(n, *x) for n, xs in lost for x in xs if x not in always]
     if not rows:
         return []
-    shown, more = rows[:LINES_MAX], len(rows) - LINES_MAX
+    shown, more = rows[:most], len(rows) - most
     names = _fit([(name, count) for _, name, count, _ in shown])
     text = _aligned_text([(r[0], name, r[3]) for r, name in zip(shown, names, strict=True)])
     lines = ["", "! Not comparable", *(f"  {x}" for x in text)]
     return lines + ([f"  +{more:,} more in record.json"] if more > 0 else [])
 
 
-def _most_differing(sizes: list[dict]) -> list[str]:
+def _most_differing(sizes: list[dict], most: int) -> list[str]:
     """The values that differ most over all sizes, p-values left out. A column's infinite
     differences share one line."""
     found = []
@@ -545,7 +545,7 @@ def _most_differing(sizes: list[dict]) -> list[str]:
     if not found:
         return []
     found.sort(key=lambda x: x[0])
-    found = found[:LINES_MAX]
+    found = found[:most]
     names = _fit([name for _, _, name, _ in found])
     rows = [["size", "", "A", "B", "digits of agreement (at most 16)"]]
     rows += [[size, name, *rest] for (_, size, _, rest), name in zip(found, names, strict=True)]
@@ -576,13 +576,15 @@ def _versions(name: str, side: Mapping[str, Any]) -> str:
     return head + ": " + (", ".join(pkgs) if pkgs else "no packages requested")
 
 
-def format_summary(record: dict) -> str:
-    """The record as plain text (see the module docstring)."""
+def format_summary(record: dict, *, lines_max: int = LINES_MAX) -> str:
+    """The record as plain text (see the module docstring), with at most ``lines_max`` lines
+    in each of the two lists."""
     run, sides = record.get("run") or {}, record.get("sides") or {}
     sizes = record.get("sizes") or []
     lines = [_printable((record.get("submission") or {}).get("title", ""))]
     lines += [_versions(s.upper(), sides.get(s) or {}) for s in SIDES]
     if sizes:
-        lines += ["", *_table(sizes, sides), *_not_comparable(sizes), *_most_differing(sizes)]
+        lines += ["", *_table(sizes, sides)]
+        lines += [*_not_comparable(sizes, lines_max), *_most_differing(sizes, lines_max)]
     lines += ["", f"run {run.get('id')} ({run.get('trigger')})"]
     return "\n".join(line.rstrip() for line in lines)

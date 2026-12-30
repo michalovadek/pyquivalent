@@ -429,6 +429,15 @@ def test_no_verdicts_and_a_width_that_fits() -> None:
     assert max(map(len, text.splitlines())) <= 130
 
 
+def test_a_caller_can_ask_for_longer_lists() -> None:
+    named = {f"only_{i}": EST for i in range(8)}
+    rec = _record([_size(_fit(_by(1.01, EST), _by(1.01, SE), **named), FIT)])
+    short, long = format_summary(rec), format_summary(rec, lines_max=50)
+    assert "only_4 " in short and "only_5 " not in short and "+3 more in record.json" in short
+    assert "only_7 " in long and "more in record.json" not in long
+    assert short.count("█") > 0 and long.count("█") > short.count("█")  # six values differ
+
+
 def test_every_alignment_outcome_shows() -> None:
     # by a note, or as an entry of the list of what could not be compared
     listed = {"different_columns", "different_rows", "table_missing", "column_types_differ"}
