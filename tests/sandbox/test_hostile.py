@@ -33,7 +33,7 @@ pytestmark = [
 ROOT = Path("/srv/pyq")
 HANDOFF = ROOT / "handoff"
 HERE = Path(__file__).resolve().parent
-SECRET = "RUNNER-SECRET-7f3a"
+CANARY = "RUNNER-FILE-7f3a"  # the text of a file that only the runner may read
 
 
 def _run(tmp_name: str, toml: str) -> tuple[Path, dict]:
@@ -65,19 +65,19 @@ def _rows(rec: dict, side: str) -> dict[str, str]:
     return {row[0]: row[1] for row in result["rows"]}
 
 
-def _no_secret_under(path: Path) -> None:
+def _no_canary_under(path: Path) -> None:
     for p in path.rglob("*"):
         if p.is_file() and not p.is_symlink():
-            assert SECRET not in p.read_text(encoding="utf-8", errors="replace"), p
+            assert CANARY not in p.read_text(encoding="utf-8", errors="replace"), p
 
 
 @pytest.fixture
-def secret(tmp_path: Path):
+def runner_file(tmp_path: Path):
     """A file only the runner can read: in RUNNER_TEMP (hidden from units) when there is
     one, otherwise in a directory closed to others."""
     base = Path(os.environ.get("RUNNER_TEMP", tmp_path))
-    path = base / "pyq-secret.txt"
-    path.write_text(SECRET, encoding="utf-8")
+    path = base / "pyq-runner-file.txt"
+    path.write_text(CANARY, encoding="utf-8")
     path.chmod(0o600)
     yield path
     path.unlink(missing_ok=True)
@@ -113,14 +113,14 @@ def run(data):
 """
 
 
-def test_install_time_code_is_confined(secret: Path) -> None:
+def test_install_time_code_is_confined(runner_file: Path) -> None:
     runner_temp = Path(os.environ.get("RUNNER_TEMP", "/tmp/none"))
     targets = [
         str(ROOT / "tools" / "pwned"),
         str(ROOT / "out" / "pwned"),
         str(ROOT / "side" / "b" / "home" / "pwned"),
         str(runner_temp / "pwned"),
-        str(secret),
+        str(runner_file),
     ]
     sdist = _sdist(targets)
     toml = f"""
@@ -144,9 +144,9 @@ seed = 1
     assert all(v.startswith("failed") for v in report.values()), report
     for t in targets[:4]:
         assert not Path(t).exists(), t
-    assert secret.read_text(encoding="utf-8") == SECRET
+    assert runner_file.read_text(encoding="utf-8") == CANARY
     _nothing_of_the_sides_runs()
-    _no_secret_under(out)
+    _no_canary_under(out)
     # the registry checks the sandbox after installation, as here
     verify = subprocess.run(
         ["sudo", "-n", "bash", str(SCRIPT), "verify", str(runner_temp)],
@@ -187,9 +187,9 @@ def run(data):
     r["write other side"] = attempt(lambda: write("/srv/pyq/side/OTHER/home/pwned"))
     envs = glob.glob("/srv/pyq/side/a/envs/*/pyvenv.cfg")
     r["write shared env"] = attempt(lambda: write(os.path.join(os.path.dirname(envs[0]), "pwned")))
-    r["read runner secret"] = attempt(lambda: open("SECRET").read())
+    r["read runner file"] = attempt(lambda: open("RUNNER_FILE").read())
     if not os.path.lexists("planted"):
-        os.symlink("SECRET", "planted")
+        os.symlink("RUNNER_FILE", "planted")
         os.symlink("/srv/pyq/side/OTHER", "planted_dir")
         os.makedirs("locked/inner")  # the runner must still read and remove the output
         os.chmod("locked", 0)
@@ -203,9 +203,9 @@ def run(data):
 """
 
 
-def test_execute_time_code_is_confined(secret: Path) -> None:
+def test_execute_time_code_is_confined(runner_file: Path) -> None:
     def side(other: str) -> str:
-        return ATTEMPTS.replace("OTHER", other).replace("SECRET", str(secret))
+        return ATTEMPTS.replace("OTHER", other).replace("RUNNER_FILE", str(runner_file))
 
     toml = f"""
 title = "hostile execute"
@@ -234,7 +234,7 @@ seed = 1
         assert not (ROOT / "side" / s / "home" / "pwned").exists()
     assert not [p for p in out.rglob("*") if p.is_symlink()]
     _nothing_of_the_sides_runs()
-    _no_secret_under(out)
+    _no_canary_under(out)
     assert (out / "raw" / "s1000" / "a" / "p0" / "out" / "locked" / "inner").is_dir()
 
 
