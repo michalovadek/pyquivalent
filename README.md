@@ -76,10 +76,10 @@ fixest vs pyfixest
 A  R 4.4.3, 20 threads: fixest 0.14.2
 B  Python 3.13.18 (CPython), 20 threads: pandas 3.1.2, pyfixest 0.70.1
 
-                                  median time per call ± IQR/2
+                                  median time per call ± IQR
        size   differ by at most   A (R)           B (Python)       values compared
-     10,000   0.000001%           16.0 ± 1.1 ms   17.5 ± 3.0 ms    4 of 4
-    100,000   0.000001%           27.1 ± 4.7 ms   59.1 ± 10.8 ms   4 of 4
+     10,000   0.000001%           16.0 ± 2.2 ms   17.5 ± 6.0 ms    4 of 4
+    100,000   0.000001%           27.1 ± 9.3 ms   59.1 ± 21.6 ms   4 of 4
 
 Most differing values
        size                      A             B            digits of agreement (at most 16)

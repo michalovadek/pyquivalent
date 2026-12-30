@@ -467,12 +467,12 @@ def test_digits_never_read_negative_zero() -> None:
 @pytest.mark.parametrize(
     ("a", "b", "want"),
     [
-        # three rounds: half the full range
-        ([10.2e6, 11.6e6, 13.0e6], [11.4e6, 17.6e6, 17.1e6], ("11.6 ± 1.4 ms", "17.1 ± 3.1 ms")),
+        # three rounds: the full range
+        ([10.2e6, 11.6e6, 13.0e6], [11.4e6, 17.6e6, 17.1e6], ("11.6 ± 2.8 ms", "17.1 ± 6.2 ms")),
         # seven rounds: the quartiles are the 2nd and the 6th; an outlier does not move them
-        ([1e9, 2e9, 3e9, 4e9, 5e9, 6e9, 99e9], [2e9] * 7, ("4.00 ± 2.00 s", "2.00 ± 0.00 s")),
+        ([1e9, 2e9, 3e9, 4e9, 5e9, 6e9, 99e9], [2e9] * 7, ("4.00 ± 4.00 s", "2.00 ± 0.00 s")),
         # one round has no spread; two rounds stay within the data
-        ([5e6], [4e6, 6e6], ("5.00 ms", "5.00 ± 1.00 ms")),
+        ([5e6], [4e6, 6e6], ("5.00 ms", "5.00 ± 2.00 ms")),
         # a unit is left where three significant digits round to 1000 of it
         ([999.6], [850], ("1.00 us", "0.850 us")),
         ([1.5e12], [], ("1,500 s", "not measured")),

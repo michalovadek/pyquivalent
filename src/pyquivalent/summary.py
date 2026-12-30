@@ -190,8 +190,10 @@ def quartiles(speed: Any, s: str) -> tuple[float, float, float] | None:
 
 
 def times(speed: Any) -> tuple[str, str]:
-    """Each side's median time per call, ± half the interquartile range, both in the slower
-    side's unit and to three significant digits. One round has no spread."""
+    """Each side's median time per call ± the interquartile range, both in the slower side's
+    unit and to three significant digits. One round has no spread. The two ranges should
+    overlap when both sides run the same code. In simulations from timings on GitHub's
+    runners they nearly always did; with half the range, one in 50 did not."""
     found = [quartiles(speed, s) for s in SIDES]
     unit, scale = _unit(max((q[1] for q in found if q is not None), default=0.0))
     texts = []
@@ -202,7 +204,7 @@ def times(speed: Any) -> tuple[str, str]:
         low, median, high = (v / scale for v in q)
         rounded = float(f"{median:.3g}")
         places = max(0, 2 - math.floor(math.log10(rounded))) if rounded > 0 else 0
-        spread = f" ± {(high - low) / 2:,.{places}f}" if len(_rounds(speed, s)) > 1 else ""
+        spread = f" ± {high - low:,.{places}f}" if len(_rounds(speed, s)) > 1 else ""
         texts.append(f"{median:,.{places}f}{spread} {unit}")
     return texts[0], texts[1]
 
@@ -458,7 +460,7 @@ def _table(sizes: list[dict], sides: Mapping[str, Any]) -> list[str]:
     header, *body = _aligned_text(rows)
     lines = [f"  {header}"]
     if timed:
-        lines.insert(0, " " * (2 + header.index(names[0])) + "median time per call ± IQR/2")
+        lines.insert(0, " " * (2 + header.index(names[0])) + "median time per call ± IQR")
     for size, text in zip(sizes, body, strict=True):
         lines.append(("! " if marked(size) else "  ") + text)
         lines += [" " * 14 + note for note in _notes(size)]

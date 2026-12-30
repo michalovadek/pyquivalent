@@ -543,19 +543,19 @@ Most differing values
 
 === a call 1,000 times as long on B, timed once
 
-                                  median time per call ± IQR/2
+                                  median time per call ± IQR
        size   differ by at most   A (R)                 B (Python)   values compared
-      1,000   0 (identical)       0.00200 ± 0.00020 s   2.00 s       6 of 6
+      1,000   0 (identical)       0.00200 ± 0.00040 s   2.00 s       6 of 6
 
 
 === four sizes
 
-                                  median time per call ± IQR/2
+                                  median time per call ± IQR
        size   differ by at most   A (R)           B (Python)       values compared
-      1,000   0.1%                22.0 ± 1.1 us   120 ± 12 us      3 of 3
-     10,000   0.01%               98.0 ± 4.9 us   160 ± 16 us      3 of 3
-    100,000   0.001%              900 ± 45 us     700 ± 70 us      3 of 3
-  1,000,000   0.0001%             11.0 ± 0.6 ms   8.00 ± 0.80 ms   3 of 3
+      1,000   0.1%                22.0 ± 2.2 us   120 ± 24 us      3 of 3
+     10,000   0.01%               98.0 ± 9.8 us   160 ± 32 us      3 of 3
+    100,000   0.001%              900 ± 90 us     700 ± 140 us     3 of 3
+  1,000,000   0.0001%             11.0 ± 1.1 ms   8.00 ± 1.60 ms   3 of 3
 
 Most differing values
        size               A      B          digits of agreement (at most 16)
@@ -568,7 +568,7 @@ Most differing values
 
 === four sizes, the last not run on B, a column on A only
 
-                                         median time per call ± IQR/2
+                                         median time per call ± IQR
        size   differ by at most          A (R)          B (Python)     values compared
 !     1,000   0%                         22.0 us        120 us         3 of 6
 !    10,000   0%                         98.0 us        160 us         3 of 6
