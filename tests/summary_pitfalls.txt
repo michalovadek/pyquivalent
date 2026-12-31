@@ -577,3 +577,19 @@ Most differing values
 
 ! Not comparable
   all sizes   std_error   only returned by A
+
+
+=== three systems in one table
+
+A  R 4.6
+B  Python 3.13: pkg 1.0   [linux, windows]
+   Python: could not install (no wheel)   [macos]
+
+                                                            median time per call ± IQR
+                size   differ by at most                    A (R)           B (Python)     values compared
+  linux        1,000   0.1%                                 22.0 ± 2.2 us   120 ± 24 us    3 of 3
+              10,000   0.01%                                98.0 ± 9.8 us   160 ± 32 us    3 of 3
+! macos        1,000   not compared (B could not install)   not measured    not measured   -
+!             10,000   not compared (B could not install)   not measured    not measured   -
+  windows      1,000   0.1%                                 22.0 ± 2.2 us   120 ± 24 us    3 of 3
+              10,000   0.01%                                98.0 ± 9.8 us   160 ± 32 us    3 of 3

@@ -445,23 +445,31 @@ def _aligned_text(rows: Sequence[Sequence[str]]) -> list[str]:
     ]
 
 
-def _table(sizes: list[dict], sides: Mapping[str, Any]) -> list[str]:
+def _table(
+    labelled: Sequence[tuple[str, dict]], sides: Mapping[str, Any], *, brief: bool = False
+) -> list[str]:
+    """One row per size, each after its label. ``brief`` keeps only the notes that explain a
+    ``!`` and that its row does not already give."""
+    sizes = [size for _, size in labelled]
     langs = [_mapping(sides.get(s)).get("language") for s in SIDES]
     names = ["A", "B"]
     if langs[0] != langs[1]:
         names = [f"{n} ({LANGUAGE_TEXT.get(x, x)})" for n, x in zip(names, langs, strict=True)]
     timed = any(size.get("speed") for size in sizes)
     rows = [["size", "differ by at most", *(names if timed else []), "values compared"]]
-    for size in sizes:
+    for label, size in labelled:
         cells = times(size.get("speed")) if timed else ()
-        rows.append([_count(size.get("size")), difference(size), *cells, compared(size)])
+        rows.append([label, difference(size), *cells, compared(size)])
     header, *body = _aligned_text(rows)
     lines = [f"  {header}"]
     if timed:
         lines.insert(0, " " * (2 + header.index(names[0])) + "median time per call ± IQR")
     for size, text in zip(sizes, body, strict=True):
         lines.append(("! " if marked(size) else "  ") + text)
-        lines += [" " * 14 + note for note in _notes(size)]
+        notes = _notes(size)
+        if brief:
+            notes = [x for x in notes if marked(size) and x not in difference(size)]
+        lines += [" " * (2 + header.index(rows[0][1])) + note for note in notes]
     return lines
 
 
@@ -567,21 +575,26 @@ def package_text(p: Mapping[str, Any]) -> str:
     return f"{text} ({host} {p['sha'][:7]})"
 
 
-def _versions(name: str, side: Mapping[str, Any]) -> str:
+def _versions(side: Mapping[str, Any], *, brief: bool = False) -> str:
+    """The language, its version, the threads and the packages; ``brief`` leaves out the
+    patch version, the implementation and the threads."""
     lang = LANGUAGE_TEXT.get(side.get("language", ""), str(side.get("language")))
     install = side.get("install") or {}
     if install.get("status") != "ok":
-        return f"{name}  {lang}: could not install ({_first_line(install.get('error'))})"
-    head = f"{name}  {lang} {side.get('language_version') or '?'}"
+        return f"{lang}: could not install ({_first_line(install.get('error'))})"
+    version = str(side.get("language_version") or "?")
+    head = f"{lang} {'.'.join(version.split('.')[:2]) if brief else version}"
     impl = side.get("implementation")
-    if impl and impl != lang:
+    if impl and impl != lang and not brief:
         head += f" ({impl})"
     if side.get("resolved_r_fallback"):
         head += f" (R {side.get('resolved_r')} was wanted, but is not available here)"
     threads = side.get("threads")
-    if threads:
+    if threads and not brief:
         head += f", {_plural(threads, 'thread')}"
     pkgs = [package_text(p) for p in side.get("resolved") or []]
+    if brief and not pkgs:
+        return head
     return head + ": " + (", ".join(pkgs) if pkgs else "no packages requested")
 
 
@@ -591,9 +604,33 @@ def format_summary(record: dict, *, lines_max: int = LINES_MAX) -> str:
     run, sides = record.get("run") or {}, record.get("sides") or {}
     sizes = record.get("sizes") or []
     lines = [_printable((record.get("submission") or {}).get("title", ""))]
-    lines += [_versions(s.upper(), sides.get(s) or {}) for s in SIDES]
+    lines += [f"{s.upper()}  {_versions(sides.get(s) or {})}" for s in SIDES]
     if sizes:
-        lines += ["", *_table(sizes, sides)]
+        lines += ["", *_table([(_count(x.get("size")), x) for x in sizes], sides)]
         lines += [*_not_comparable(sizes, lines_max), *_most_differing(sizes, lines_max)]
     lines += ["", f"run {run.get('id')} ({run.get('trigger')})"]
+    return "\n".join(line.rstrip() for line in lines)
+
+
+def format_systems(records: Mapping[str, Mapping[str, Any]]) -> str:
+    """One table for one comparison's runs on several operating systems, by their names. It
+    leaves out what ``format_summary`` gives for each run: the title, patch versions, threads,
+    the notes that explain no ``!`` and the two lists."""
+    lines = []
+    for s in SIDES:
+        texts: dict[str, list[str]] = {}
+        for system, record in records.items():
+            side = (record.get("sides") or {}).get(s) or {}
+            texts.setdefault(_versions(side, brief=True), []).append(system)
+        for i, (text, systems) in enumerate(texts.items()):
+            where = f"   [{', '.join(systems)}]" if len(texts) > 1 else ""
+            lines.append(f"{' ' if i else s.upper()}  {text}{where}")
+    labelled = [
+        (f"{'' if i else system:<9}{_count(size.get('size')):>9}", size)
+        for system, record in records.items()
+        for i, size in enumerate(record.get("sizes") or [])
+    ]
+    if labelled:
+        sides = next(iter(records.values())).get("sides") or {}
+        lines += ["", *_table(labelled, sides, brief=True)]
     return "\n".join(line.rstrip() for line in lines)

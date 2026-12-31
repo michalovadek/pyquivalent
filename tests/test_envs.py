@@ -809,6 +809,14 @@ def test_python_package_sources_are_reduced(monkeypatch, tmp_path):
     assert str(home) not in json.dumps(pk)
 
 
+def test_a_failed_r_install_names_the_package_that_broke():
+    log = "✔ Installed Formula 1.2-5  (37ms)\n✖ Failed to build zoo 1.8-12 (780ms)\nError:\n"
+    first = str(r_env._pak_failure(["fixest@0.12.1"], log)).splitlines()[0]
+    assert first == "pak could not install fixest@0.12.1: zoo 1.8-12 did not build"
+    first = str(r_env._pak_failure(["nope"], "! Can't find package called nope.")).splitlines()[0]
+    assert first == "pak could not install nope"
+
+
 def test_r_package_sources_and_libraries():
     desc = {"packages": [
         {"name": "fixest", "version": "0.14", "repository": "RSPM", "remote_sha": "NA",

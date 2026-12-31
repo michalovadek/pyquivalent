@@ -29,6 +29,7 @@ import sys
 import tempfile
 import uuid
 import warnings
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -301,6 +302,14 @@ def _ensure_pak(r: _R, cache: Path, log: Path) -> Path:
 # ---------------------------------------------------------------- environments
 
 
+def _pak_failure(refs: Sequence[str], log: str) -> InstallError | InfraError:
+    """The exception for a failed pak run. It names the package that did not build, which is
+    often a dependency of those asked for."""
+    broken = re.search(r"Failed to build ([A-Za-z][\w.]*) (\d[\w.-]*)", log)
+    why = f": {broken.group(1)} {broken.group(2)} did not build" if broken else ""
+    return install_failure(f"pak could not install {', '.join(refs)}{why}", log)
+
+
 def _packages(desc: dict) -> list[dict]:
     """The packages ``describe`` found on every library of ``.libPaths()``, each with the
     index of its library (1 is searched first). A managed side sees its own library and
@@ -419,7 +428,7 @@ def build(
             what=f"installing {', '.join(refs)}",
         )
         if code != 0:
-            raise install_failure(f"pak could not install {', '.join(refs)}", out)
+            raise _pak_failure(refs, out)
         m = re.search(r"^@@PYQ-REPO@@ (\S+)", out, re.MULTILINE)
         rmtree(tmp / "_cache")  # pak's lock files
         return {"repos": m.group(1) if m else None}
@@ -491,7 +500,7 @@ def _build_confined(
         finally:
             path.unlink(missing_ok=True)
         if code != 0:
-            raise install_failure(f"pak could not install {', '.join(refs)}", out)
+            raise _pak_failure(refs, out)
         m = re.search(r"^@@PYQ-REPO@@ (\S+)", out, re.MULTILINE)
         repos = m.group(1) if m else None
     else:

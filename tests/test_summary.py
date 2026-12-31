@@ -21,7 +21,15 @@ from pyquivalent.align import align
 from pyquivalent.frame import Column, Frame
 from pyquivalent.record import alignment_json, size_outcomes, to_json_safe, worst_rows
 from pyquivalent.submission import CompareSpec
-from pyquivalent.summary import OUTCOME_TEXT, _digits, _percent, format_summary, quartiles, times
+from pyquivalent.summary import (
+    OUTCOME_TEXT,
+    _digits,
+    _percent,
+    format_summary,
+    format_systems,
+    quartiles,
+    times,
+)
 
 EXPECTED = Path(__file__).with_name("summary_pitfalls.txt")
 INF, NA = math.inf, None
@@ -395,12 +403,26 @@ def _record(sizes: list[dict]) -> dict:
     }
 
 
+def _systems() -> dict[str, dict]:
+    """Runs on three systems: a patch version apart, and one that could not install."""
+    four = PITFALLS["four sizes"]
+    failed = [_size(FIT, None, n=n, status=("ok", "install_failed")) for n in (1000, 10_000)]
+    records = {"linux": _record(four[:2]), "macos": _record(failed), "windows": _record(four[:2])}
+    for rec, patch in zip(records.values(), (18, 17, 17), strict=True):
+        rec["sides"]["a"] |= {"language_version": "4.6.2", "threads": 4}
+        rec["sides"]["b"] |= {"language_version": f"3.13.{patch}", "implementation": "CPython",
+                              "resolved": [{"name": "pkg", "version": "1.0"}]}  # fmt: skip
+    records["macos"]["sides"]["b"]["install"] = {"status": "install_failed", "error": "no wheel"}
+    return records
+
+
 def _pages() -> str:
     """Every pitfall's summary, without the version and run lines they share."""
     pages = []
     for title, sizes in PITFALLS.items():
         body = format_summary(_record(sizes)).splitlines()[4:-2]
         pages.append("\n".join([f"=== {title}", "", *body]))
+    pages.append("\n".join(["=== three systems in one table", "", format_systems(_systems())]))
     return "\n\n\n".join(pages) + "\n"
 
 
@@ -523,6 +545,13 @@ def test_a_package_from_git_shows_its_commit() -> None:
     lines = format_summary(rec).splitlines()
     assert lines[1].endswith(": one 1.0 (GitHub 0123456), two 2.0 (commit 0123456), three 3.0")
     assert lines[2].endswith(": four 4.0 (GitHub 0123456)")
+
+
+def test_a_shared_table_keeps_the_notes_that_explain_a_gap() -> None:
+    lost = _record([_size(FIT, None, n=1000, status=("ok", "load_error"), side_b=RAISED)])
+    text = format_systems({"linux": lost})
+    assert "! linux        1,000   not compared (B load error)" in text
+    assert "B load error: ValueError: too many rows for this method" in text
 
 
 def test_one_language_on_both_sides_leaves_it_out_of_the_table() -> None:
