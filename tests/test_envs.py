@@ -815,6 +815,10 @@ def test_a_failed_r_install_names_the_package_that_broke():
     assert first == "pak could not install fixest@0.12.1: zoo 1.8-12 did not build"
     first = str(r_env._pak_failure(["nope"], "! Can't find package called nope.")).splitlines()[0]
     assert first == "pak could not install nope"
+    log = ("! Could not solve package dependencies:\n* mirt: Can't install dependency Deriv\n"
+           "* Deriv: Needs R >= 4.5\n---\nBacktrace:\n1. pak::pkg_install(refs)\n")  # fmt: skip
+    first = str(r_env._pak_failure(["mirt"], log)).splitlines()[0]
+    assert first == "pak could not install mirt: Deriv: Needs R >= 4.5"
 
 
 def test_r_package_sources_and_libraries():

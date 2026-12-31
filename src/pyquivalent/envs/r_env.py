@@ -303,10 +303,13 @@ def _ensure_pak(r: _R, cache: Path, log: Path) -> Path:
 
 
 def _pak_failure(refs: Sequence[str], log: str) -> InstallError | InfraError:
-    """The exception for a failed pak run. It names the package that did not build, which is
-    often a dependency of those asked for."""
-    broken = re.search(r"Failed to build ([A-Za-z][\w.]*) (\d[\w.-]*)", log)
-    why = f": {broken.group(1)} {broken.group(2)} did not build" if broken else ""
+    """The exception for a failed pak run. It names the package that did not build or could
+    not be had, which is often a dependency of those asked for."""
+    why = ""
+    if broken := re.search(r"Failed to build ([A-Za-z][\w.]*) (\d[\w.-]*)", log):
+        why = f": {broken.group(1)} {broken.group(2)} did not build"
+    elif unmet := re.search(r"^\* (\S+: (?!Can't install dependency).+)", log, re.MULTILINE):
+        why = f": {unmet.group(1).strip()}"
     return install_failure(f"pak could not install {', '.join(refs)}{why}", log)
 
 
