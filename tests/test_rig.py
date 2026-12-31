@@ -231,7 +231,7 @@ def fake_rig(monkeypatch, tmp_path):
     monkeypatch.setattr(rig, "installed", lambda exe: list(have))
     monkeypatch.setattr(rig, "add", add)
     monkeypatch.delenv("PYQ_RIG_ADD", raising=False)
-    # Linux unless a test says otherwise: on macOS rig never adds a version.
+    # Linux unless a test says otherwise: on macOS an add may replace another version.
     monkeypatch.setattr(rig.sys, "platform", "linux")
     return added
 
@@ -512,15 +512,17 @@ def test_asking_to_add_without_rig_is_an_infra_error(monkeypatch, tmp_path):
         rig.locate("4.4", log=tmp_path / "log")
 
 
-def test_no_add_on_macos(fake_rig, monkeypatch, tmp_path):
-    # rig's admin mode on macOS keeps one R per minor version: adding 4.3.1 would replace
-    # an installed 4.3.x, perhaps the one the other side runs
+def test_macos_never_replaces_an_installed_r(fake_rig, monkeypatch, tmp_path):
+    # rig's admin mode on macOS keeps one R per minor version: adding 4.3.9 would replace
+    # the installed 4.3.x, perhaps the one the other side runs
     monkeypatch.setenv("PYQ_RIG_ADD", "1")
     monkeypatch.setattr(rig.sys, "platform", "darwin")
-    rscript, note = rig.locate("4.1", log=tmp_path / "log")
+    rscript, note = rig.locate("4.3.9", log=tmp_path / "log")
     assert rscript is None and fake_rig == []
-    assert note is not None and "macOS" in note and "rig add 4.1" in note
+    assert note is not None and "macOS" in note and "rig add 4.3.9" in note
     assert rig.locate("4.3", log=tmp_path / "log")[0] == INSTALLED[1].rscript  # installed: fine
+    rig.locate("4.1", log=tmp_path / "log")
+    assert fake_rig == ["4.1"]  # no R 4.1 to replace
 
 
 @pytest.mark.parametrize(
@@ -606,12 +608,6 @@ def test_build_still_retries_when_the_default_r_times_out(fake_r, monkeypatch):
     monkeypatch.setattr(rig, "locate", _never)
     with pytest.raises(InfraError, match="timed out"):
         build(r_side("4.3"))
-
-
-def test_macos_message_does_not_offer_pyq_rig_add(fake_rig, monkeypatch, tmp_path):
-    monkeypatch.setattr(rig.sys, "platform", "darwin")
-    _, note = rig.locate("4.1", log=tmp_path / "log")
-    assert note is not None and "rig add 4.1" in note and "PYQ_RIG_ADD" not in note
 
 
 def test_native_arch_sees_through_rosetta(monkeypatch):

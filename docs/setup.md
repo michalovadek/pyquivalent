@@ -17,9 +17,9 @@ runs on the newest 4.3 release that [rig](https://github.com/r-lib/rig) has inst
 neither has it, the side runs on the default R, as the summary and the record then say. If
 rig is on `PATH`, setting `PYQ_RIG_ADD=1` lets pyquivalent install a missing version with
 `rig add`. That needs administrator rights without a prompt (`sudo` without a
-password on Linux, or an elevated shell on Windows), so it suits CI machines more than
-laptops. On macOS, pyquivalent never adds a version, because rig keeps one R per minor
-version there and adding one would replace another. With `PYQ_RIG_ADD=1`, a pinned side
+password on Linux and macOS, or an elevated shell on Windows), so it suits CI machines more
+than laptops. On macOS, rig keeps one R per minor version, so pyquivalent adds a version
+only if that replaces no other. With `PYQ_RIG_ADD=1`, a pinned side
 without `r` also runs on the R release that was current on its as-of date.
 
 ## Environments

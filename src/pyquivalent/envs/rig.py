@@ -4,7 +4,8 @@ A managed R side wants a version when it names one (``r = "4.4"``) or, where pyq
 may install R versions (``PYQ_RIG_ADD=1``, as on CI), when it is pinned: then it wants the
 R release current at its as-of date. The default R runs if it is the wanted version, else
 the R of that version that rig has installed; with ``PYQ_RIG_ADD=1`` a missing version is
-installed with ``rig add`` first (except on macOS, where rig keeps one R per minor version).
+installed with ``rig add`` first. On macOS rig keeps one R per minor version, so there it is
+installed only if that replaces no other.
 If neither has it, the default R runs, and the side's manifest records that the wanted
 version did not.
 
@@ -172,7 +173,7 @@ def add(rig: Path, version: str, *, log: Path) -> None:
     """Install R ``version`` with rig (on Windows, with the Rtools it needs). A download
     that fails or times out is an :class:`InfraError` (CI retries the run); any other
     failure is a :class:`RigError`. rig asks for administrator rights itself (sudo), so
-    on Linux this needs sudo without a password. Never called on macOS (:func:`locate`)."""
+    on Linux and macOS this needs sudo without a password."""
     try:
         _rig(rig, "add", version, "--no-default", "--without-pak", "--without-repos", log=log)
     except RigError as exc:
@@ -197,17 +198,19 @@ def locate(wanted: str, *, log: Path) -> tuple[Path | None, str | None]:
     try:
         hit = pick(wanted, installed(exe))
         if hit is None and adding:
-            if sys.platform == "darwin":
+            minor = ".".join(wanted.split(".")[:2])
+            other = pick(minor, installed(exe)) if sys.platform == "darwin" else None
+            if other is not None:
                 return None, (
-                    f"R {wanted} is not installed, and on macOS pyquivalent does not add it: "
-                    "rig keeps one R per minor version there, so adding it would replace "
-                    f"another; install it yourself with `rig add {wanted}`"
+                    f"R {wanted} is not installed, and rig keeps one R per minor version on "
+                    f"macOS, so adding it would replace R {other.version}; install it "
+                    f"yourself with `rig add {wanted}`"
                 )
             add(exe, wanted, log=log)
             hit = pick(wanted, installed(exe))
     except RigError as exc:
         return None, f"rig could not provide R {wanted}: {exc}"
     if hit is None:
-        offer = "" if sys.platform == "darwin" else ", or set PYQ_RIG_ADD=1 to let pyquivalent"
+        offer = ", or set PYQ_RIG_ADD=1 to let pyquivalent"
         return None, f"R {wanted} is not installed; install it with `rig add {wanted}`{offer}"
     return hit.rscript, None
