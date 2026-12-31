@@ -558,7 +558,7 @@ def _most_differing(sizes: list[dict], most: int) -> list[str]:
 # ---------------------------------------------------------------- the whole
 
 
-def _package(p: Mapping[str, Any]) -> str:
+def package_text(p: Mapping[str, Any]) -> str:
     """A package's name and version, and its commit if it was installed from one."""
     text = f"{p['name']} {p.get('version') or '?'}"
     if not p.get("sha"):
@@ -581,7 +581,7 @@ def _versions(name: str, side: Mapping[str, Any]) -> str:
     threads = side.get("threads")
     if threads:
         head += f", {_plural(threads, 'thread')}"
-    pkgs = [_package(p) for p in side.get("resolved") or []]
+    pkgs = [package_text(p) for p in side.get("resolved") or []]
     return head + ": " + (", ".join(pkgs) if pkgs else "no packages requested")
 
 
