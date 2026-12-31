@@ -863,13 +863,14 @@ packages_info <- function() {
   for (k in seq_along(libs)) {
     ip <- utils::installed.packages(lib.loc = libs[k], noCache = TRUE,
                                     fields = c("RemoteSha", "RemoteUrl", "RemoteType",
-                                               "Repository"))
+                                               "RemoteUsername", "RemoteRepo", "Repository"))
     field <- function(i, key) if (key %in% colnames(ip)) unname(ip[i, key]) else NA_character_
     for (i in seq_len(nrow(ip))) {
       out[[length(out) + 1L]] <- list(
         name = field(i, "Package"), version = field(i, "Version"),
         repository = field(i, "Repository"), remote_sha = field(i, "RemoteSha"),
         remote_url = field(i, "RemoteUrl"), remote_type = field(i, "RemoteType"),
+        remote_username = field(i, "RemoteUsername"), remote_repo = field(i, "RemoteRepo"),
         library = k)
     }
   }

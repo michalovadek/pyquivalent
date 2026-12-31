@@ -32,7 +32,9 @@ Most differing values
 ```
 
 The first lines name the comparison and give each side's language, version, threads and
-packages. The table has one row per size. The list below it covers all sizes.
+packages. A package installed from GitHub also shows its commit, as in
+`turboglmm 0.0.1 (GitHub 386483f)`. The table has one row per size. The list below it covers
+all sizes.
 
 ### Differences
 

@@ -92,7 +92,7 @@ Besides `language` and `code`, a side takes the settings below. All are optional
 
 | Setting | Meaning |
 |---|---|
-| `packages` | Packages to install, as pak references for R or PEP 508 requirements for Python. Pin a version as `fixest@0.12.1` or `pyfixest==0.30.0`. Packages the code loads are added without being listed. |
+| `packages` | Packages to install, as pak references for R or PEP 508 requirements for Python. Pin a version as `fixest@0.12.1` or `pyfixest==0.30.0`. A package on GitHub is `github::owner/repo` for R and `name @ git+https://github.com/owner/repo` for Python. Add `@` and a tag or commit to choose its version. Packages the code loads are added without being listed. |
 | `subject` | The package under test, by name. The default is the side's first package. The registry files results under the two sides' subjects. |
 | `threads` | The number of threads, set through `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and similar variables. The default is all cores. A package with its own thread setting must also be told in the code, as in [`examples/fixest_threads.toml`](../examples/fixest_threads.toml). |
 | `python` | The Python version of a Python side, such as `"3.12"`. Any version from 3.9 works. |

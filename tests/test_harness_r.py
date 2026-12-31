@@ -823,7 +823,8 @@ def test_r_describe(rscript, work) -> None:
     libraries = set()
     for pkg in info["packages"]:
         assert set(pkg) == {
-            "name", "version", "repository", "remote_sha", "remote_url", "remote_type", "library",
+            "name", "version", "repository", "remote_sha", "remote_url", "remote_type",
+            "remote_username", "remote_repo", "library",
         }  # fmt: skip
         libraries.add(pkg["library"])
         assert isinstance(pkg["name"], str) and isinstance(pkg["version"], str)

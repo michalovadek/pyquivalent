@@ -589,16 +589,20 @@ def test_unmanaged_r_env(rscript, tmp_path):
 @pytest.mark.network
 def test_managed_python_env(tmp_path):
     cache, log = tmp_path / "cache", tmp_path / "logs" / "build.log"
-    side = _py_side(packages=("tabulate==0.9.0",), python="3.13")
+    git = "git+https://github.com/pytest-dev/iniconfig"
+    side = _py_side(packages=("tabulate==0.9.0", f"iniconfig @ {git}@v2.3.1"), python="3.13")
     t0 = time.monotonic()
     env = build_environment(side, cache=cache, as_of=None, threads=1, log=log)
     first = time.monotonic() - t0
     m = env.manifest
     assert set(m) >= MANIFEST_KEYS
     assert m["resolved_python"] == "3.13" and m["language_version"].startswith("3.13")
-    assert m["requested"] == ["numpy", "pandas", "tabulate==0.9.0"]
+    assert m["requested"] == [f"iniconfig @ {git}@v2.3.1", "numpy", "pandas", "tabulate==0.9.0"]
     pk = {p["name"]: p for p in m["packages"]}
     assert pk["tabulate"]["version"] == "0.9.0" and pk["tabulate"]["source"] == "pypi"
+    sha = "316fbfaf2752d89326e1e75b45cd070f5b5ace9a"
+    assert pk["iniconfig"] == {"name": "iniconfig", "version": "2.3.1", "source": f"{git}@{sha}",
+                               "sha": sha}  # fmt: skip
     assert {"numpy", "pandas"} <= set(pk)
     exe = env.launch.executable
     assert _norm(cache / "envs") in _norm(exe)
@@ -625,14 +629,18 @@ def r_cache(tmp_path_factory) -> Path:
 def test_managed_r_env(rscript, r_cache, tmp_path):
     cache, log = r_cache, tmp_path / "logs" / "build.log"
     env = build_environment(
-        _r_side(packages=("jsonlite",)), cache=cache, as_of=None, threads=1, log=log
-    )
+        _r_side(packages=("jsonlite", "github::r-lib/R6@v2.5.1")),
+        cache=cache, as_of=None, threads=1, log=log,
+    )  # fmt: skip
     m = env.manifest
     assert set(m) >= MANIFEST_KEYS
-    assert m["requested"] == ["jsonlite"]
+    assert m["requested"] == ["github::r-lib/R6@v2.5.1", "jsonlite"]
     assert m["repos"].startswith("https://")
-    names = {p["name"] for p in m["packages"]}
-    assert "jsonlite" in names
+    pk = {p["name"]: p for p in m["packages"] if p["library"] == 1}
+    assert "jsonlite" in pk
+    sha = "f00e6b10e5500b3186a9c8983ab44f73594a661c"
+    assert pk["R6"] == {"name": "R6", "version": "2.5.1", "source": "github::r-lib/R6",
+                        "sha": sha, "library": 1}  # fmt: skip
     sidelib = Path(env.launch.env["R_LIBS_USER"])
     assert _norm(cache / "envs") in _norm(sidelib)
 
@@ -811,11 +819,15 @@ def test_r_package_sources_and_libraries():
          "remote_url": "NA", "remote_type": "NA", "library": 2},
         {"name": "fixest", "version": "0.13", "repository": "CRAN", "remote_sha": "NA",
          "remote_url": "NA", "remote_type": "NA", "library": 2},
+        {"name": "zoo", "version": "1.0", "repository": "NA", "remote_sha": "c" * 40,
+         "remote_url": "NA", "remote_type": "github", "remote_username": "own",
+         "remote_repo": "repo", "library": 1},
     ]}  # fmt: skip
     every = r_env._packages(desc)
     assert [(p["name"], p["library"]) for p in every] == [
-        ("fixest", 1), ("fixest", 2), ("mine", 1), ("stats", 2),
+        ("fixest", 1), ("fixest", 2), ("mine", 1), ("stats", 2), ("zoo", 1),
     ]  # fmt: skip
+    assert every[4]["source"] == "github::own/repo" and every[4]["sha"] == "c" * 40
     assert every[2]["source"] == "local" and every[2]["basename"] == "mine"
     assert every[0]["source"] == "RSPM" and every[3]["source"] == "unknown"
     assert "/home/alice" not in json.dumps(every)

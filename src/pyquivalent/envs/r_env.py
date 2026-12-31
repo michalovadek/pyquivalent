@@ -306,7 +306,7 @@ def _packages(desc: dict) -> list[dict]:
     index of its library (1 is searched first). A managed side sees its own library and
     R's (base and recommended packages); an unmanaged side sees whatever its R has. A
     ``RemoteUrl`` that is a local path (``RemoteType`` local) is ``"local"`` with its
-    basename."""
+    basename. A GitHub install has no ``RemoteUrl``: it is ``github::<owner>/<repo>``."""
 
     def text(v: object) -> str | None:
         return v if isinstance(v, str) and v and v != "NA" else None
@@ -319,6 +319,9 @@ def _packages(desc: dict) -> list[dict]:
         source = url or text(p.get("repository")) or "unknown"
         if text(p.get("remote_type")) == "local" and url:
             source = "file:" + url if not url.lower().startswith("file:") else url
+        owner, repo = text(p.get("remote_username")), text(p.get("remote_repo"))
+        if text(p.get("remote_type")) == "github" and owner and repo:
+            source = f"github::{owner}/{repo}"
         shown, base = published_source(source)
         entry = {
             "name": text(p.get("name")),

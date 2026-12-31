@@ -558,6 +558,15 @@ def _most_differing(sizes: list[dict], most: int) -> list[str]:
 # ---------------------------------------------------------------- the whole
 
 
+def _package(p: Mapping[str, Any]) -> str:
+    """A package's name and version, and its commit if it was installed from one."""
+    text = f"{p['name']} {p.get('version') or '?'}"
+    if not p.get("sha"):
+        return text
+    host = "GitHub" if "github" in str(p.get("source")).lower() else "commit"
+    return f"{text} ({host} {p['sha'][:7]})"
+
+
 def _versions(name: str, side: Mapping[str, Any]) -> str:
     lang = LANGUAGE_TEXT.get(side.get("language", ""), str(side.get("language")))
     install = side.get("install") or {}
@@ -572,7 +581,7 @@ def _versions(name: str, side: Mapping[str, Any]) -> str:
     threads = side.get("threads")
     if threads:
         head += f", {_plural(threads, 'thread')}"
-    pkgs = [f"{p['name']} {p.get('version') or '?'}" for p in side.get("resolved") or []]
+    pkgs = [_package(p) for p in side.get("resolved") or []]
     return head + ": " + (", ".join(pkgs) if pkgs else "no packages requested")
 
 

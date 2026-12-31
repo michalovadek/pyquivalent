@@ -508,6 +508,23 @@ def test_version_lines() -> None:
     assert format_summary(rec).splitlines()[2] == "B  Python: could not install (no such package)"
 
 
+def test_a_package_from_git_shows_its_commit() -> None:
+    rec = _record([])
+    sha = "0123456789" * 4
+    rec["sides"]["a"]["resolved"] = [
+        {"name": "one", "version": "1.0", "source": "github::own/one", "sha": sha},
+        {"name": "two", "version": "2.0", "source": "https://gitlab.com/own/two.git", "sha": sha},
+        {"name": "three", "version": "3.0", "source": "RSPM", "sha": None},
+    ]
+    rec["sides"]["b"]["resolved"] = [
+        {"name": "four", "version": "4.0", "source": f"git+https://github.com/own/four@{sha}",
+         "sha": sha},
+    ]  # fmt: skip
+    lines = format_summary(rec).splitlines()
+    assert lines[1].endswith(": one 1.0 (GitHub 0123456), two 2.0 (commit 0123456), three 3.0")
+    assert lines[2].endswith(": four 4.0 (GitHub 0123456)")
+
+
 def test_one_language_on_both_sides_leaves_it_out_of_the_table() -> None:
     rec = _record(PITFALLS["four sizes"])
     assert "A (R)" in format_summary(rec) and "B (Python)" in format_summary(rec)
